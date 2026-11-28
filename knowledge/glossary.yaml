@@ -1,0 +1,265 @@
+# Glossário da fábrica: termos e KPIs, cada um com definição e um SQL de referência.
+# O agente recupera só as entradas relevantes (RAG). Os exemplos usam outubro de 2026 como
+# período: adapte os filtros à pergunta.
+
+# "Hoje" para este banco. Os dados vão de 2026-08-03 06:00 até o fim do turno C de 31/10.
+data_de_referencia: "2026-11-01"
+
+termos:
+  - termo: turno e dia de produção
+    sinonimos: [turno, shift, dia de produção, ontem, dia]
+    definicao: >
+      Três turnos: A (06:00-14:00), B (14:00-22:00) e C (22:00-06:00, atravessa a meia-noite).
+      O dia de produção começa às 06:00, então uma placa do turno C feita às 02:00 de 05/10
+      pertence ao dia de produção 04/10. Perguntas por dia (ontem, dia X) usam o dia de produção.
+    sql: |
+      SELECT (produced_ts - interval '6 hours')::date AS dia_producao, shift, count(*) AS placas
+      FROM boards
+      GROUP BY 1, 2
+      ORDER BY 1, 2;
+
+  - termo: linha de uma placa ou máquina
+    sinonimos: [linha, linha SMT, line]
+    definicao: >
+      A linha de uma placa vem da ordem de produção (boards.wo_id -> work_orders.line_id).
+      A linha de uma máquina vem de machines.line_id. Cada linha usa um padrão diferente de
+      machine_id (L1-..., Linha2-..., line_03_...): nunca filtre a linha pelo texto do machine_id.
+    sql: |
+      SELECT w.line_id, count(*) AS placas
+      FROM boards b
+      JOIN work_orders w ON w.wo_id = b.wo_id
+      GROUP BY w.line_id
+      ORDER BY w.line_id;
+
+  - termo: código de parada
+    sinonimos: [motivo de parada, reason code, causa da parada]
+    definicao: >
+      downtime_events.reason_code é digitado no MES e tem variações ('feeder_jam', 'Feeder Jam',
+      'FEEDER-JAM', espaço no fim). Normalize antes de juntar com downtime_reasons.
+    sql: |
+      SELECT r.description_pt, r.category, count(*) AS paradas
+      FROM (SELECT DISTINCT machine_id, start_ts, end_ts, reason_code, planned
+            FROM downtime_events) e
+      JOIN downtime_reasons r
+        ON r.reason_code = upper(replace(replace(trim(e.reason_code), ' ', '_'), '-', '_'))
+      GROUP BY r.description_pt, r.category
+      ORDER BY paradas DESC;
+
+  - termo: registros duplicados
+    sinonimos: [duplicata, duplicado, leitura dupla]
+    definicao: >
+      defects e downtime_events têm algumas linhas repetidas (leitura dupla da AOI, apontamento
+      duplicado no MES): o id muda e o resto é igual. Ao contar defeitos ou paradas, remova as
+      duplicatas com SELECT DISTINCT em todas as colunas menos o id.
+    sql: |
+      SELECT count(*) AS defeitos_unicos
+      FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref,
+                            detected_ts, confirmed
+            FROM defects) d;
+
+  - termo: parada em aberto
+    sinonimos: [parada aberta, parada sem fim, end_ts nulo]
+    definicao: >
+      Parada com end_ts NULL: ainda está acontecendo ou o operador nunca fechou. Não entra no
+      cálculo de duração (disponibilidade, MTBF, MTTR, OEE).
+    sql: |
+      SELECT event_id, machine_id, start_ts, reason_code
+      FROM downtime_events
+      WHERE end_ts IS NULL
+      ORDER BY start_ts;
+
+  - termo: FPY (first pass yield)
+    sinonimos: [FPY, first pass yield, rendimento de primeira passagem, aprovação de primeira]
+    definicao: >
+      Percentual de placas aprovadas na primeira passagem, sem nenhum defeito confirmado no SPI
+      ou na AOI. FPY = placas com first_pass / total de placas.
+    sql: |
+      SELECT w.line_id, round(100.0 * avg(b.first_pass::int), 2) AS fpy_pct
+      FROM boards b
+      JOIN work_orders w ON w.wo_id = b.wo_id
+      WHERE b.produced_ts >= '2026-10-01' AND b.produced_ts < '2026-11-01'
+      GROUP BY w.line_id
+      ORDER BY w.line_id;
+
+  - termo: rendimento final
+    sinonimos: [final yield, rendimento, yield final]
+    definicao: >
+      Percentual de placas que terminam boas, contando as retrabalhadas.
+      Rendimento final = placas com final_status diferente de 'scrapped' / total de placas.
+    sql: |
+      SELECT w.line_id,
+             round(100.0 * avg((b.final_status <> 'scrapped')::int), 2) AS rendimento_final_pct
+      FROM boards b
+      JOIN work_orders w ON w.wo_id = b.wo_id
+      WHERE b.produced_ts >= '2026-10-01' AND b.produced_ts < '2026-11-01'
+      GROUP BY w.line_id
+      ORDER BY w.line_id;
+
+  - termo: taxa de refugo
+    sinonimos: [refugo, scrap, scrap rate, sucata]
+    definicao: >
+      Percentual de placas descartadas. Taxa de refugo = placas com final_status = 'scrapped' /
+      total de placas.
+    sql: |
+      SELECT w.line_id,
+             round(100.0 * avg((b.final_status = 'scrapped')::int), 2) AS refugo_pct
+      FROM boards b
+      JOIN work_orders w ON w.wo_id = b.wo_id
+      WHERE b.produced_ts >= '2026-10-01' AND b.produced_ts < '2026-11-01'
+      GROUP BY w.line_id
+      ORDER BY w.line_id;
+
+  - termo: DPMO
+    sinonimos: [DPMO, defeitos por milhão de oportunidades, defects per million]
+    definicao: >
+      Defeitos confirmados por milhão de oportunidades. Aqui, simplificado: cada componente
+      montado é uma oportunidade. DPMO = defeitos confirmados (sem duplicatas) * 1.000.000 /
+      soma de components_per_board das placas produzidas.
+    sql: |
+      WITH defeitos_por_placa AS (
+          SELECT board_serial, count(*) AS n
+          FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref, detected_ts
+                FROM defects
+                WHERE confirmed) d
+          GROUP BY board_serial
+      )
+      SELECT w.line_id,
+             round(1000000.0 * coalesce(sum(dp.n), 0) / sum(p.components_per_board), 1) AS dpmo
+      FROM boards b
+      JOIN work_orders w ON w.wo_id = b.wo_id
+      JOIN products p ON p.product_id = w.product_id
+      LEFT JOIN defeitos_por_placa dp ON dp.board_serial = b.board_serial
+      WHERE b.produced_ts >= '2026-10-01' AND b.produced_ts < '2026-11-01'
+      GROUP BY w.line_id
+      ORDER BY w.line_id;
+
+  - termo: taxa de falso alarme da AOI
+    sinonimos: [falso alarme, falsa chamada, false call, falso positivo da AOI]
+    definicao: >
+      Percentual dos defeitos apontados pela AOI que o operador não confirmou (confirmed = false).
+      Taxa de falso alarme = apontamentos não confirmados / total de apontamentos da AOI.
+    sql: |
+      SELECT d.machine_id,
+             round(100.0 * avg((NOT d.confirmed)::int), 2) AS falso_alarme_pct
+      FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref,
+                            detected_ts, confirmed
+            FROM defects) d
+      JOIN machines m ON m.machine_id = d.machine_id
+      WHERE m.machine_type = 'aoi'
+        AND d.detected_ts >= '2026-10-01' AND d.detected_ts < '2026-11-01'
+      GROUP BY d.machine_id
+      ORDER BY d.machine_id;
+
+  - termo: disponibilidade
+    sinonimos: [availability, disponibilidade da linha, disponibilidade da máquina, uptime]
+    definicao: >
+      Fração do tempo planejado em que a linha ficou produzindo. Tempo planejado = período -
+      paradas planejadas (setup, preventiva). Disponibilidade = (tempo planejado - paradas não
+      planejadas) / tempo planejado. A linha é em série: parada de qualquer máquina para a linha.
+      Paradas contam pelo start_ts; paradas em aberto e duplicadas ficam de fora. Para uma
+      máquina, agrupe por machine_id em vez de line_id.
+    sql: |
+      WITH periodo AS (
+          SELECT timestamp '2026-10-01' AS ini, timestamp '2026-11-01' AS fim
+      ),
+      paradas AS (
+          SELECT DISTINCT e.machine_id, e.start_ts, e.end_ts, e.planned
+          FROM downtime_events e, periodo
+          WHERE e.end_ts IS NOT NULL AND e.start_ts >= periodo.ini AND e.start_ts < periodo.fim
+      ),
+      tempo AS (
+          SELECT m.line_id,
+                 extract(epoch FROM (SELECT fim - ini FROM periodo))
+                   - coalesce(sum(extract(epoch FROM p.end_ts - p.start_ts))
+                              FILTER (WHERE p.planned), 0) AS planejado_s,
+                 coalesce(sum(extract(epoch FROM p.end_ts - p.start_ts))
+                          FILTER (WHERE NOT p.planned), 0) AS parado_s
+          FROM machines m
+          LEFT JOIN paradas p ON p.machine_id = m.machine_id
+          GROUP BY m.line_id
+      )
+      SELECT line_id, round(100.0 * (planejado_s - parado_s) / planejado_s, 2) AS disponibilidade_pct
+      FROM tempo
+      ORDER BY line_id;
+
+  - termo: MTBF
+    sinonimos: [MTBF, tempo médio entre falhas, mean time between failures]
+    definicao: >
+      Tempo médio de operação entre paradas não planejadas, em horas. MTBF = (período - todas as
+      paradas da máquina) / número de paradas não planejadas. Só paradas fechadas, sem duplicatas.
+    sql: |
+      WITH paradas AS (
+          SELECT DISTINCT machine_id, start_ts, end_ts, planned
+          FROM downtime_events
+          WHERE end_ts IS NOT NULL
+            AND start_ts >= '2026-10-01' AND start_ts < '2026-11-01'
+      )
+      SELECT machine_id,
+             count(*) FILTER (WHERE NOT planned) AS falhas,
+             round((extract(epoch FROM timestamp '2026-11-01' - timestamp '2026-10-01')
+                    - sum(extract(epoch FROM end_ts - start_ts))) / 3600
+                   / nullif(count(*) FILTER (WHERE NOT planned), 0), 2) AS mtbf_h
+      FROM paradas
+      GROUP BY machine_id
+      ORDER BY mtbf_h;
+
+  - termo: MTTR
+    sinonimos: [MTTR, tempo médio de reparo, mean time to repair]
+    definicao: >
+      Duração média das paradas não planejadas, em minutos. MTTR = soma da duração das paradas
+      não planejadas / número delas. Só paradas fechadas, sem duplicatas.
+    sql: |
+      SELECT machine_id,
+             count(*) AS falhas,
+             round(avg(extract(epoch FROM end_ts - start_ts)) / 60, 2) AS mttr_min
+      FROM (SELECT DISTINCT machine_id, start_ts, end_ts
+            FROM downtime_events
+            WHERE NOT planned AND end_ts IS NOT NULL
+              AND start_ts >= '2026-10-01' AND start_ts < '2026-11-01') p
+      GROUP BY machine_id
+      ORDER BY mttr_min DESC;
+
+  - termo: OEE simplificado
+    sinonimos: [OEE, eficiência global, overall equipment effectiveness]
+    definicao: >
+      OEE = disponibilidade x desempenho x qualidade, por linha.
+      Disponibilidade como no termo "disponibilidade". Desempenho = soma do ideal_cycle_time_s das
+      placas produzidas / tempo produzindo (tempo planejado - paradas não planejadas).
+      Qualidade = FPY.
+    sql: |
+      WITH periodo AS (
+          SELECT timestamp '2026-10-01' AS ini, timestamp '2026-11-01' AS fim
+      ),
+      paradas AS (
+          SELECT DISTINCT e.machine_id, e.start_ts, e.end_ts, e.planned
+          FROM downtime_events e, periodo
+          WHERE e.end_ts IS NOT NULL AND e.start_ts >= periodo.ini AND e.start_ts < periodo.fim
+      ),
+      tempo AS (
+          SELECT m.line_id,
+                 extract(epoch FROM (SELECT fim - ini FROM periodo))
+                   - coalesce(sum(extract(epoch FROM p.end_ts - p.start_ts))
+                              FILTER (WHERE p.planned), 0) AS planejado_s,
+                 coalesce(sum(extract(epoch FROM p.end_ts - p.start_ts))
+                          FILTER (WHERE NOT p.planned), 0) AS parado_s
+          FROM machines m
+          LEFT JOIN paradas p ON p.machine_id = m.machine_id
+          GROUP BY m.line_id
+      ),
+      producao AS (
+          SELECT w.line_id, sum(pr.ideal_cycle_time_s) AS ideal_s, avg(b.first_pass::int) AS fpy
+          FROM boards b
+          JOIN work_orders w ON w.wo_id = b.wo_id
+          JOIN products pr ON pr.product_id = w.product_id
+          CROSS JOIN periodo
+          WHERE b.produced_ts >= periodo.ini AND b.produced_ts < periodo.fim
+          GROUP BY w.line_id
+      )
+      SELECT t.line_id,
+             round(100.0 * (t.planejado_s - t.parado_s) / t.planejado_s, 2) AS disponibilidade_pct,
+             round(100.0 * p.ideal_s / (t.planejado_s - t.parado_s), 2) AS desempenho_pct,
+             round(100.0 * p.fpy, 2) AS qualidade_pct,
+             round(100.0 * p.ideal_s / t.planejado_s * p.fpy, 2) AS oee_pct
+      FROM tempo t
+      JOIN producao p ON p.line_id = t.line_id
+      ORDER BY t.line_id;
