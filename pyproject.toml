@@ -1,0 +1,22 @@
+[project]
+name = "shopfloor-sql-agent"
+version = "0.1.0"
+description = "Text-to-SQL agent for a synthetic SMT factory, with model evals"
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.3.9",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["data"]
+
+[tool.ruff]
+line-length = 100
