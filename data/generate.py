@@ -209,11 +209,8 @@ def simulate_line(rng, line_id, data):
     t = START
     model = None
 
-    def mtbf_hours(machine, at):
-        hours = 3 if machine[0] == BAD_PNP else FAILURES[machine[2]][0]
-        if machine[0] == "Linha2-FORNO" and REFLOW_WEEK[0] <= at < REFLOW_WEEK[1]:
-            hours /= 8
-        return hours
+    def mtbf_hours(machine):
+        return 3 if machine[0] == BAD_PNP else FAILURES[machine[2]][0]
 
     def stop(machine_id, reason, planned, minutes=None):
         nonlocal t
@@ -233,7 +230,7 @@ def simulate_line(rng, line_id, data):
         )
         t = end
 
-    next_fail = {m[0]: t + timedelta(hours=rng.expovariate(1 / mtbf_hours(m, t))) for m in machines}
+    next_fail = {m[0]: t + timedelta(hours=rng.expovariate(1 / mtbf_hours(m))) for m in machines}
     next_pm = {m[0]: START + timedelta(days=i, hours=4) for i, m in enumerate(machines)}
     open_stop_at = END - timedelta(minutes=rng.randint(30, 180))  # each line ends with a stop
     reflow_fixed = line_id != 2
@@ -272,7 +269,7 @@ def simulate_line(rng, line_id, data):
             machine = next(m for m in machines if m[0] == min(next_fail, key=next_fail.get))
             reasons, weights = zip(*FAILURES[machine[2]][1])
             stop(machine[0], rng.choices(reasons, weights)[0], False)
-            next_fail[machine[0]] = t + timedelta(hours=rng.expovariate(1 / mtbf_hours(machine, t)))
+            next_fail[machine[0]] = t + timedelta(hours=rng.expovariate(1 / mtbf_hours(machine)))
         elif not reflow_fixed and t >= REFLOW_WEEK[1]:
             stop("Linha2-FORNO", "PROFILE_ADJ", False)
             reflow_fixed = True
