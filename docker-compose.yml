@@ -2,15 +2,16 @@ services:
   db:
     image: postgres:16.16
     environment:
-      POSTGRES_USER: factory_admin
-      POSTGRES_PASSWORD: ${FACTORY_ADMIN_PASSWORD:?set it in .env}
-      POSTGRES_DB: factory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      FACTORY_ADMIN_PASSWORD: ${FACTORY_ADMIN_PASSWORD:?set it in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # this machine only
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./db/bootstrap.sh:/docker-entrypoint-initdb.d/bootstrap.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U factory_admin -d factory"]
+      # over TCP: the temporary server that runs the init scripts only listens on a socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -d factory"]
       interval: 2s
       retries: 15
 
