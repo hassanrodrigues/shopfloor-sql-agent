@@ -20,3 +20,9 @@ pythonpath = ["data"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["C901"]  # keep functions simple
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10

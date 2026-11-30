@@ -8,7 +8,8 @@ docker compose up -d
 uv run python data/generate.py   # runs db/init.sql (drops and recreates tables), then loads
 ```
 
-The same seed always produces the same rows (`tests/test_generate.py`).
+The same seed always produces the same rows (`tests/test_generate.py`). `factory.py` holds the
+machines, products and rates; `generate.py` holds the simulation.
 
 ## What it simulates
 

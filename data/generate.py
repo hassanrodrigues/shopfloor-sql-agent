@@ -9,342 +9,345 @@ documented in data/README.md.
 
 import os
 import random
-from datetime import date, datetime, timedelta
+from dataclasses import fields, replace
+from datetime import timedelta
+from operator import attrgetter
 from pathlib import Path
 
+import factory
 import psycopg
 from dotenv import load_dotenv
+from factory import END, START, Board, Defect, DowntimeEvent, WorkOrder
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parent.parent
 SEED = 42
-START = datetime(2026, 8, 3, 6, 0)  # Monday, start of shift A
-END = START + timedelta(days=90)  # 2026-11-01 06:00, end of the last shift C
-
-# Hidden patterns (see data/README.md)
-REFLOW_WEEK = (datetime(2026, 9, 14, 6), datetime(2026, 9, 21, 6))  # line 2 oven drifting
-BAD_PNP = "line_03_pnp_b"  # pick-and-place with frequent unplanned stops
-NOISY_AOI = "L1-AOI"  # old AOI with many false calls
-SHIFT_C_DEFECT_FACTOR = 1.4
-
-LINES = [
-    (1, "Linha SMT 1", "Prédio A"),
-    (2, "Linha SMT 2", "Prédio A"),
-    (3, "Linha SMT 3", "Prédio B"),
-]
-
-# Each line was set up by a different team, so machine ids follow different conventions.
-# (machine_id, line_id, machine_type, model, install_date)
-MACHINES = [
-    ("L1-PRN", 1, "printer", "SP-700", date(2019, 3, 11)),
-    ("L1-SPI", 1, "spi", "SPI-3D-200", date(2019, 3, 11)),
-    ("L1-PNP1", 1, "pick_and_place", "PNP-X40", date(2019, 3, 18)),
-    ("L1-PNP2", 1, "pick_and_place", "PNP-X40", date(2019, 3, 18)),
-    ("L1-RFL", 1, "reflow", "RF-10Z", date(2019, 4, 1)),
-    ("L1-AOI", 1, "aoi", "AOI-V5", None),
-    ("Linha2-PRINTER", 2, "printer", "SP-700", date(2021, 6, 7)),
-    ("Linha2-SPI", 2, "spi", "SPI-3D-200", date(2021, 6, 7)),
-    ("Linha2-PP01", 2, "pick_and_place", "PNP-X60", date(2021, 6, 14)),
-    ("Linha2-PP02", 2, "pick_and_place", "PNP-X60", date(2021, 6, 14)),
-    ("Linha2-FORNO", 2, "reflow", "RF-10Z", date(2021, 6, 21)),
-    ("Linha2-AOI", 2, "aoi", "AOI-V7", date(2021, 6, 21)),
-    ("line_03_printer", 3, "printer", "SP-900", date(2024, 2, 5)),
-    ("line_03_spi", 3, "spi", "SPI-3D-300", None),
-    ("line_03_pnp_a", 3, "pick_and_place", "PNP-X60", date(2024, 2, 12)),
-    ("line_03_pnp_b", 3, "pick_and_place", "PNP-X40", date(2024, 2, 12)),  # moved from line 1
-    ("line_03_reflow", 3, "reflow", "RF-12Z", date(2024, 2, 19)),
-    ("line_03_aoi", 3, "aoi", "AOI-V7", date(2024, 2, 19)),
-]
-
-# (product_id, pcb_model, segment, components_per_board, ideal_cycle_time_s)
-PRODUCTS = [
-    (1, "TLC-4410", "telecom", 1850, 330),
-    (2, "TLC-5120", "telecom", 2200, 380),
-    (3, "TLC-2300", "telecom", 950, 230),
-    (4, "AUT-ECU7", "automotive", 1200, 270),
-    (5, "AUT-BMS2", "automotive", 780, 210),
-    (6, "AUT-CAM1", "automotive", 640, 190),
-    (7, "IND-PLC3", "industrial", 1100, 250),
-    (8, "IND-DRV5", "industrial", 520, 180),
-]
-LINE_PRODUCTS = {1: [1, 2, 3, 7], 2: [4, 5, 6, 7], 3: [3, 5, 6, 8]}
-
-# reason_code: (description_pt, category, mean duration in minutes)
-REASONS = {
-    "FEEDER_JAM": ("Feeder travado", "equipamento", 12),
-    "PICKUP_ERROR": ("Falha de pega de componente", "equipamento", 8),
-    "NOZZLE_ERROR": ("Bico (nozzle) danificado ou sujo", "equipamento", 20),
-    "NO_MATERIAL": ("Falta de componente na linha", "material", 35),
-    "STENCIL_CLEAN": ("Limpeza de estêncil fora do ciclo", "processo", 10),
-    "PASTE_EMPTY": ("Falta de pasta de solda", "material", 15),
-    "CONVEYOR_JAM": ("Placa presa na esteira", "equipamento", 10),
-    "TEMP_ALARM": ("Alarme de temperatura do forno", "equipamento", 45),
-    "CAMERA_CALIB": ("Calibração de câmera", "equipamento", 25),
-    "PROFILE_ADJ": ("Ajuste do perfil térmico do forno", "processo", 90),
-    "OTHER": ("Outros / não informado", "outros", 20),
-    "PM": ("Manutenção preventiva", "manutenção planejada", 100),
-    "SETUP": ("Troca de modelo (setup)", "setup", 45),
-}
-
-# Unplanned stops per machine type: (mean hours between failures, [(reason, weight)])
-FAILURES = {
-    "printer": (24, [("STENCIL_CLEAN", 4), ("PASTE_EMPTY", 3), ("CONVEYOR_JAM", 1)]),
-    "spi": (48, [("CAMERA_CALIB", 3), ("CONVEYOR_JAM", 1)]),
-    "pick_and_place": (
-        15,
-        [("FEEDER_JAM", 4), ("PICKUP_ERROR", 3), ("NOZZLE_ERROR", 2), ("NO_MATERIAL", 2)],
-    ),
-    "reflow": (96, [("TEMP_ALARM", 3), ("CONVEYOR_JAM", 1)]),
-    "aoi": (36, [("CAMERA_CALIB", 2), ("CONVEYOR_JAM", 1), ("OTHER", 1)]),
-}
-
-NOTES = {
-    "FEEDER_JAM": [
-        "feeder {slot} travando de novo",
-        "feeder travado na {line}, limpo e liberado",
-        "troquei o feeder do slot {slot}",
-    ],
-    "PICKUP_ERROR": [
-        "muita perda de pega, bico {nozzle}",
-        "pick up error direto, ajustei o vacuo",
-        "perda de componente 0402 na {line}",
-    ],
-    "NOZZLE_ERROR": ["bico {nozzle} quebrado, trocado", "nozzle sujo, feita limpeza"],
-    "NO_MATERIAL": [
-        "aguardando material do almox",
-        "faltou rolo, esperando reposição",
-        "sem componente p/ {model}",
-    ],
-    "STENCIL_CLEAN": ["limpeza de estencil fora do ciclo", "estencil sujo, limpeza manual"],
-    "PASTE_EMPTY": ["acabou a pasta", "pasta acabou, esperando pote novo da geladeira"],
-    "CONVEYOR_JAM": ["placa enroscou na esteira", "esteira travou na entrada da {line}"],
-    "TEMP_ALARM": [
-        "alarme de temperatura zona {zone}",
-        "forno fora da faixa, aguardando estabilizar",
-    ],
-    "CAMERA_CALIB": ["recalibrei a camera", "camera desalinhada na {line}, calibrado"],
-    "PROFILE_ADJ": [
-        "muita ponte de solda na AOI essa semana, perfil do forno da {line} recalibrado"
-    ],
-    "OTHER": ["parada sem motivo informado", "ver com supervisor", "??"],
-    "PM": ["PM semanal ok", "preventiva conforme plano", "PM - troca de filtros"],
-    "SETUP": [
-        "setup p/ {model}",
-        "troca de modelo {model} na {line}",
-        "setup demorou, faltou feeder",
-    ],
-}
-
-DEFECT_WEIGHTS = {
-    "missing_component": 22,
-    "tombstone": 12,
-    "solder_bridge": 18,
-    "insufficient_solder": 22,
-    "misalignment": 18,
-    "wrong_polarity": 8,
-}
-PASTE_DEFECTS = ["insufficient_solder", "solder_bridge", "misalignment"]  # SPI can see these
-REF_PREFIXES = {
-    "missing_component": "RCUDLQ",
-    "tombstone": "RC",
-    "solder_bridge": "UJ",
-    "insufficient_solder": "RCUJ",
-    "misalignment": "RCUQ",
-    "wrong_polarity": "DCU",
-}
-REF_NUMBERS = range(1, 121)
-REF_WEIGHTS = [n**-0.7 for n in REF_NUMBERS]  # low reference numbers show up more often
 
 
 def shift_of(ts):
-    return "A" if 6 <= ts.hour < 14 else "B" if 14 <= ts.hour < 22 else "C"
+    if 6 <= ts.hour < 14:
+        return "A"
+    if 14 <= ts.hour < 22:
+        return "B"
+    return "C"
+
+
+def weighted_choice(rng, weights):
+    """Pick one key of a {option: weight} dictionary."""
+    return rng.choices(list(weights), list(weights.values()))[0]
 
 
 def component_ref(rng, defect_type):
-    if rng.random() < 0.02:
-        return None  # unreadable on the inspection image
-    return rng.choice(REF_PREFIXES[defect_type]) + str(rng.choices(REF_NUMBERS, REF_WEIGHTS)[0])
+    if rng.random() < factory.UNREADABLE_REF_RATE:
+        return None
+    prefix = rng.choice(factory.REF_PREFIXES[defect_type])
+    return prefix + str(rng.choices(factory.REF_NUMBERS, factory.REF_WEIGHTS)[0])
 
 
-def board_defects(rng, serial, line_id, product, ts):
-    """Defect rows found on one board: real defects plus SPI/AOI false calls."""
-    spi = next(m[0] for m in MACHINES if m[1] == line_id and m[2] == "spi")
-    aoi = next(m[0] for m in MACHINES if m[1] == line_id and m[2] == "aoi")
+class LineSimulator:
+    """Walks one line through the 90 days. Each step either stops the line or makes a board."""
 
-    def defect(station, defect_type, confirmed):
-        before = rng.randint(240, 540) if station == spi else rng.randint(30, 120)
-        return [
-            serial,
-            station,
-            defect_type,
-            component_ref(rng, defect_type),
-            ts - timedelta(seconds=before),
-            confirmed,
-        ]
+    def __init__(self, rng, line_id, data):
+        self.rng = rng
+        self.line_id = line_id
+        self.data = data
+        self.machines = [m for m in factory.MACHINES if m.line_id == line_id]
+        self.spi = self.first_machine("spi")
+        self.aoi = self.first_machine("aoi")
 
-    found = []
-    p = 0.04 + product[3] / 1000 * 0.015  # more components, more chances to fail
-    if shift_of(ts) == "C":
-        p *= SHIFT_C_DEFECT_FACTOR
-    if rng.random() < p:
-        for _ in range(1 + (rng.random() < 0.25) + (rng.random() < 0.05)):
-            dtype = rng.choices(list(DEFECT_WEIGHTS), list(DEFECT_WEIGHTS.values()))[0]
-            station = spi if dtype in PASTE_DEFECTS and rng.random() < 0.4 else aoi
-            found.append(defect(station, dtype, True))
-    if line_id == 2 and REFLOW_WEEK[0] <= ts < REFLOW_WEEK[1] and rng.random() < 0.06:
-        found.append(defect(aoi, "solder_bridge", True))  # bridges form in the oven: AOI only
-    if rng.random() < (0.12 if aoi == NOISY_AOI else 0.025):
-        dtype = rng.choices(list(DEFECT_WEIGHTS), list(DEFECT_WEIGHTS.values()))[0]
-        found.append(defect(aoi, dtype, False))
-    if rng.random() < 0.01:
-        found.append(defect(spi, rng.choice(PASTE_DEFECTS), False))
-    return found
+        self.now = START
+        self.work_order = None
+        self.product = None
+        self.boards_in_order = 0
+        self.boards_in_line = 0
+        self.oven_needs_fix = line_id == factory.REFLOW_LINE
+        self.next_failure = {m: START + self.time_to_failure(m) for m in self.machines}
+        # one machine per day, at 10:00, every week
+        self.next_maintenance = {
+            m: START + timedelta(days=day, hours=4) for day, m in enumerate(self.machines)
+        }
+        # every line ends the period with a stop that is still open
+        self.final_stop_at = END - timedelta(minutes=rng.randint(30, 180))
 
+    def first_machine(self, machine_type):
+        return next(m for m in self.machines if m.machine_type == machine_type)
 
-def simulate_line(rng, line_id, data):
-    """Walk one line through the 90 days: setups, preventive maintenance, failures, boards."""
-    machines = [m for m in MACHINES if m[1] == line_id]
-    labels = [f"L{line_id}", f"Linha {line_id}", f"line_0{line_id}", f"linha{line_id}"]
-    setup_machine = next(m[0] for m in machines if m[2] == "pick_and_place")
-    t = START
-    model = None
+    def time_to_failure(self, machine):
+        mtbf = factory.MTBF_HOURS[machine.machine_type]
+        if machine.machine_id == factory.BAD_PNP:
+            mtbf = factory.BAD_PNP_MTBF_HOURS
+        return timedelta(hours=self.rng.expovariate(1 / mtbf))
 
-    def mtbf_hours(machine):
-        return 3 if machine[0] == BAD_PNP else FAILURES[machine[2]][0]
+    # --- Main loop ---
 
-    def stop(machine_id, reason, planned, minutes=None):
-        nonlocal t
-        minutes = minutes or REASONS[reason][2] * rng.lognormvariate(0, 0.5)
-        note = None
-        if rng.random() < 0.6:
-            note = rng.choice(NOTES[reason]).format(
-                line=rng.choice(labels),
-                slot=rng.randint(1, 60),
-                nozzle=rng.randint(1, 8),
-                zone=rng.randint(1, 10),
-                model=model,
-            )
-        end = t + timedelta(seconds=round(minutes * 60))
-        data["downtime_events"].append(
-            [machine_id, t, end if end <= END else None, reason, planned, note]
-        )
-        t = end
+    def run(self):
+        while self.now < END:
+            self.step()
+        self.plan_next_work_order()
 
-    next_fail = {m[0]: t + timedelta(hours=rng.expovariate(1 / mtbf_hours(m))) for m in machines}
-    next_pm = {m[0]: START + timedelta(days=i, hours=4) for i, m in enumerate(machines)}
-    open_stop_at = END - timedelta(minutes=rng.randint(30, 180))  # each line ends with a stop
-    reflow_fixed = line_id != 2
-    wo, made, board_seq = None, 0, 0
-
-    while t < END:
-        if t >= open_stop_at:
-            stop(
-                rng.choice(machines)[0],
-                "OTHER",
-                False,
-                minutes=(END - t).total_seconds() / 60 + 240,
-            )
-        elif wo is None or made == wo[3]:
-            if wo:
-                wo[5], wo[6] = data["boards"][-1][2], "closed"
-            product = PRODUCTS[rng.choice(LINE_PRODUCTS[line_id]) - 1]
-            model = product[1]
-            stop(setup_machine, "SETUP", True)
-            wo = [
-                (line_id, len(data["work_orders"])),
-                product[0],
-                line_id,
-                rng.randint(25, 90) * 10,
-                t,
-                None,
-                "in_progress",
-            ]
-            data["work_orders"].append(wo)
-            made = 0
-        elif min(next_pm.values()) <= t:
-            machine_id = min(next_pm, key=next_pm.get)
-            stop(machine_id, "PM", True)
-            next_pm[machine_id] += timedelta(days=7)
-        elif min(next_fail.values()) <= t:
-            machine = next(m for m in machines if m[0] == min(next_fail, key=next_fail.get))
-            reasons, weights = zip(*FAILURES[machine[2]][1])
-            stop(machine[0], rng.choices(reasons, weights)[0], False)
-            next_fail[machine[0]] = t + timedelta(hours=rng.expovariate(1 / mtbf_hours(machine)))
-        elif not reflow_fixed and t >= REFLOW_WEEK[1]:
-            stop("Linha2-FORNO", "PROFILE_ADJ", False)
-            reflow_fixed = True
+    def step(self):
+        if self.now >= self.final_stop_at:
+            self.final_stop()
+        elif self.work_order is None or self.boards_in_order == self.work_order.planned_qty:
+            self.start_work_order()
+        elif min(self.next_maintenance.values()) <= self.now:
+            self.do_maintenance()
+        elif min(self.next_failure.values()) <= self.now:
+            self.handle_failure()
+        elif self.oven_needs_fix and self.now >= factory.REFLOW_WEEK_END:
+            self.fix_oven()
         else:
-            t += timedelta(seconds=round(product[4] * rng.uniform(1.05, 1.35)))
-            if t >= END:
-                break
-            board_seq += 1
-            serial = f"SN{line_id}{board_seq:06d}"
-            defects = board_defects(rng, serial, line_id, product, t)
-            first_pass = not any(d[5] for d in defects)
-            final = "ok" if first_pass else "scrapped" if rng.random() < 0.12 else "reworked"
-            data["boards"].append([serial, wo[0], t, shift_of(t), first_pass, final])
-            data["defects"].extend(defects)
-            made += 1
+            self.produce_board()
 
-    # next order already released by planning, not started yet
-    data["work_orders"].append(
-        [
-            (line_id, len(data["work_orders"])),
-            rng.choice(LINE_PRODUCTS[line_id]),
-            line_id,
-            rng.randint(25, 90) * 10,
-            END + timedelta(hours=rng.randint(2, 30)),
-            None,
-            "planned",
-        ]
-    )
+    # --- Stops: each one moves the clock forward ---
+
+    def stop(self, machine_id, reason, planned=False, minutes=None):
+        if minutes is None:
+            minutes = factory.TYPICAL_STOP_MINUTES[reason] * self.rng.lognormvariate(0, 0.5)
+        note = self.operator_note(reason)
+        end = self.now + timedelta(seconds=round(minutes * 60))
+        self.data["downtime_events"].append(
+            DowntimeEvent(
+                event_id=0,  # numbered at the end
+                machine_id=machine_id,
+                start_ts=self.now,
+                end_ts=end if end <= END else None,  # still open when the data ends
+                reason_code=reason,
+                planned=planned,
+                operator_notes=note,
+            )
+        )
+        self.now = end
+
+    def operator_note(self, reason):
+        if self.rng.random() >= factory.NOTE_RATE:
+            return None
+        n = self.line_id
+        return self.rng.choice(factory.OPERATOR_NOTES[reason]).format(
+            line=self.rng.choice([f"L{n}", f"Linha {n}", f"line_0{n}", f"linha{n}"]),
+            slot=self.rng.randint(1, 60),
+            nozzle=self.rng.randint(1, 8),
+            zone=self.rng.randint(1, 10),
+            model=self.product.pcb_model,
+        )
+
+    def do_maintenance(self):
+        machine = min(self.next_maintenance, key=self.next_maintenance.get)
+        self.stop(machine.machine_id, "PM", planned=True)
+        self.next_maintenance[machine] += timedelta(days=7)
+
+    def handle_failure(self):
+        machine = min(self.next_failure, key=self.next_failure.get)
+        reason = weighted_choice(self.rng, factory.FAILURE_REASONS[machine.machine_type])
+        self.stop(machine.machine_id, reason)
+        self.next_failure[machine] = self.now + self.time_to_failure(machine)
+
+    def fix_oven(self):
+        self.stop(factory.REFLOW_OVEN, "PROFILE_ADJ")
+        self.oven_needs_fix = False
+
+    def final_stop(self):
+        machine = self.rng.choice(self.machines)
+        minutes_left = (END - self.now).total_seconds() / 60
+        self.stop(machine.machine_id, "OTHER", minutes=minutes_left + 240)
+
+    # --- Work orders ---
+
+    def start_work_order(self):
+        if self.work_order:
+            self.work_order.end_ts = self.data["boards"][-1].produced_ts
+            self.work_order.status = "closed"
+        products = factory.LINE_PRODUCTS[self.line_id]
+        self.product = self.find_product(self.rng.choice(products))
+        self.stop(self.first_machine("pick_and_place").machine_id, "SETUP", planned=True)
+        self.work_order = self.add_work_order(
+            self.product.product_id, self.random_qty(), self.now, "in_progress"
+        )
+        self.boards_in_order = 0
+
+    def plan_next_work_order(self):
+        """Order already released by planning, not started yet."""
+        product_id = self.rng.choice(factory.LINE_PRODUCTS[self.line_id])
+        qty = self.random_qty()
+        self.add_work_order(
+            product_id, qty, END + timedelta(hours=self.rng.randint(2, 30)), "planned"
+        )
+
+    def add_work_order(self, product_id, planned_qty, start_ts, status):
+        work_order = WorkOrder(
+            wo_id=f"{self.line_id}-{len(self.data['work_orders'])}",  # renumbered at the end
+            product_id=product_id,
+            line_id=self.line_id,
+            planned_qty=planned_qty,
+            start_ts=start_ts,
+            end_ts=None,
+            status=status,
+        )
+        self.data["work_orders"].append(work_order)
+        return work_order
+
+    def find_product(self, product_id):
+        return next(p for p in factory.PRODUCTS if p.product_id == product_id)
+
+    def random_qty(self):
+        return self.rng.randint(25, 90) * 10
+
+    # --- Boards and defects ---
+
+    def produce_board(self):
+        cycle_time = self.product.ideal_cycle_time_s * self.rng.uniform(1.05, 1.35)
+        self.now += timedelta(seconds=round(cycle_time))
+        if self.now >= END:
+            return
+        self.boards_in_order += 1
+        self.boards_in_line += 1
+        serial = f"SN{self.line_id}{self.boards_in_line:06d}"
+        defects = self.real_defects(serial) + self.oven_defects(serial) + self.false_calls(serial)
+        first_pass = not any(d.confirmed for d in defects)
+        self.data["defects"].extend(defects)
+        self.data["boards"].append(
+            Board(
+                board_serial=serial,
+                wo_id=self.work_order.wo_id,
+                produced_ts=self.now,
+                shift=shift_of(self.now),
+                first_pass=first_pass,
+                final_status=self.final_status(first_pass),
+            )
+        )
+
+    def final_status(self, first_pass):
+        if first_pass:
+            return "ok"
+        return "scrapped" if self.rng.random() < factory.SCRAP_RATE else "reworked"
+
+    def real_defects(self, serial):
+        rate = factory.BASE_DEFECT_RATE + (
+            self.product.components_per_board / 1000 * factory.DEFECT_RATE_PER_1000_COMPONENTS
+        )
+        if shift_of(self.now) == "C":
+            rate *= factory.SHIFT_C_DEFECT_FACTOR
+        if self.rng.random() >= rate:
+            return []
+        # most failed boards have one defect, a few have two or three
+        count = 1 + (self.rng.random() < 0.25) + (self.rng.random() < 0.05)
+        return [self.real_defect(serial) for _ in range(count)]
+
+    def real_defect(self, serial):
+        defect_type = weighted_choice(self.rng, factory.DEFECT_WEIGHTS)
+        seen_by_spi = (
+            defect_type in factory.PASTE_DEFECTS and self.rng.random() < factory.SPI_CATCH_RATE
+        )
+        return self.defect(serial, self.spi if seen_by_spi else self.aoi, defect_type, True)
+
+    def oven_defects(self, serial):
+        """Line 2, reflow week: bridges form in the oven, so only the AOI sees them."""
+        drifting = (
+            self.line_id == factory.REFLOW_LINE
+            and factory.REFLOW_WEEK_START <= self.now < factory.REFLOW_WEEK_END
+        )
+        if drifting and self.rng.random() < factory.REFLOW_BRIDGE_RATE:
+            return [self.defect(serial, self.aoi, "solder_bridge", True)]
+        return []
+
+    def false_calls(self, serial):
+        found = []
+        aoi_rate = factory.AOI_FALSE_CALL_RATE
+        if self.aoi.machine_id == factory.NOISY_AOI:
+            aoi_rate = factory.NOISY_AOI_FALSE_CALL_RATE
+        if self.rng.random() < aoi_rate:
+            defect_type = weighted_choice(self.rng, factory.DEFECT_WEIGHTS)
+            found.append(self.defect(serial, self.aoi, defect_type, False))
+        if self.rng.random() < factory.SPI_FALSE_CALL_RATE:
+            defect_type = self.rng.choice(factory.PASTE_DEFECTS)
+            found.append(self.defect(serial, self.spi, defect_type, False))
+        return found
+
+    def defect(self, serial, station, defect_type, confirmed):
+        # the SPI inspects minutes before the board leaves the line, the AOI right before
+        earliest, latest = (240, 540) if station == self.spi else (30, 120)
+        seconds_before = self.rng.randint(earliest, latest)
+        return Defect(
+            defect_id=0,  # numbered at the end
+            board_serial=serial,
+            machine_id=station.machine_id,
+            defect_type=defect_type,
+            component_ref=component_ref(self.rng, defect_type),
+            detected_ts=self.now - timedelta(seconds=seconds_before),
+            confirmed=confirmed,
+        )
 
 
 def add_dirt(rng, data):
-    """Real factory data is messy: duplicates, typed code variants, events never closed."""
-    events = data["downtime_events"]
-    closed_unplanned = [e for e in events if not e[4] and e[2] is not None]
-    for event in rng.sample(closed_unplanned, 4):
-        event[2] = None  # operator never closed it
-    for event in rng.sample(events, round(len(events) * 0.04)):
-        code = event[3]
-        event[3] = rng.choice(
-            [code.lower(), code.replace("_", " ").title(), code.replace("_", "-"), code + " "]
-        )
-    events += [list(e) for e in rng.sample(events, round(len(events) * 0.02))]
-    defects = data["defects"]
-    defects += [list(d) for d in rng.sample(defects, round(len(defects) * 0.01))]  # double scan
+    """Real factory data is messy: events never closed, typed code variants, duplicates."""
+    events, defects = data["downtime_events"], data["defects"]
+
+    closed_unplanned = [e for e in events if not e.planned and e.end_ts is not None]
+    for event in rng.sample(closed_unplanned, factory.OPEN_EVENTS):
+        event.end_ts = None
+
+    for event in rng.sample(events, round(len(events) * factory.CODE_VARIANT_RATE)):
+        event.reason_code = code_variant(rng, event.reason_code)
+
+    events += duplicates(rng, events, factory.DUPLICATE_EVENT_RATE)
+    defects += duplicates(rng, defects, factory.DUPLICATE_DEFECT_RATE)
+
+
+def code_variant(rng, code):
+    return rng.choice(
+        [code.lower(), code.replace("_", " ").title(), code.replace("_", "-"), code + " "]
+    )
+
+
+def duplicates(rng, rows, rate):
+    return [replace(row) for row in rng.sample(rows, round(len(rows) * rate))]
+
+
+def assign_ids(data):
+    """Number the rows in time order, like an ERP/MES would."""
+    data["work_orders"].sort(key=lambda w: w.start_ts)
+    new_ids = {w.wo_id: f"WO-{i:05d}" for i, w in enumerate(data["work_orders"], 1)}
+    for row in data["work_orders"] + data["boards"]:
+        row.wo_id = new_ids[row.wo_id]
+
+    data["defects"].sort(key=lambda d: (d.detected_ts, d.board_serial))
+    for i, defect in enumerate(data["defects"], 1):
+        defect.defect_id = i
+
+    data["downtime_events"].sort(key=lambda e: (e.start_ts, e.machine_id))
+    for i, event in enumerate(data["downtime_events"], 1):
+        event.event_id = i
 
 
 def build_dataset(seed=SEED):
+    """Return {table: rows}, in an order that respects the foreign keys."""
     rng = random.Random(seed)
     data = {
-        "lines": LINES,
-        "machines": MACHINES,
-        "products": PRODUCTS,
-        "downtime_reasons": [(code, desc, cat) for code, (desc, cat, _) in REASONS.items()],
+        "lines": factory.LINES,
+        "machines": factory.MACHINES,
+        "products": factory.PRODUCTS,
+        "downtime_reasons": factory.DOWNTIME_REASONS,
         "work_orders": [],
         "boards": [],
         "defects": [],
         "downtime_events": [],
     }
-    for line_id, _, _ in LINES:
-        simulate_line(rng, line_id, data)
+    for line in factory.LINES:
+        LineSimulator(rng, line.line_id, data).run()
     add_dirt(rng, data)
-
-    # ERP-style order numbers, sequential by start time
-    data["work_orders"].sort(key=lambda w: w[4])
-    wo_ids = {}
-    for i, wo in enumerate(data["work_orders"], 1):
-        wo_ids[wo[0]] = wo[0] = f"WO-{i:05d}"
-    for board in data["boards"]:
-        board[1] = wo_ids[board[1]]
-
-    data["defects"].sort(key=lambda d: (d[4], d[0]))
-    data["defects"] = [[i, *d] for i, d in enumerate(data["defects"], 1)]
-    data["downtime_events"].sort(key=lambda e: (e[1], e[0]))
-    data["downtime_events"] = [[i, *e] for i, e in enumerate(data["downtime_events"], 1)]
+    assign_ids(data)
     return data
+
+
+def copy_rows(conn, table, rows):
+    columns = [f.name for f in fields(rows[0])]
+    values = attrgetter(*columns)
+    query = sql.SQL("COPY {} ({}) FROM STDIN").format(
+        sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, columns))
+    )
+    with conn.cursor().copy(query) as copy:
+        for row in rows:
+            copy.write_row(values(row))
 
 
 def main():
@@ -362,14 +365,9 @@ def main():
             sql.SQL("ALTER ROLE agent_ro PASSWORD {}").format(os.environ["AGENT_RO_PASSWORD"])
         )
         for table, rows in data.items():
-            with conn.cursor().copy(
-                sql.SQL("COPY {} FROM STDIN").format(sql.Identifier(table))
-            ) as copy:
-                for row in rows:
-                    copy.write_row(row)
-    for table, rows in data.items():
-        print(f"{table:<17} {len(rows):>7,}")
-    print(f"{'total':<17} {sum(len(r) for r in data.values()):>7,}")
+            copy_rows(conn, table, rows)
+            print(f"{table:<17} {len(rows):>7,}")
+    print(f"{'total':<17} {sum(len(rows) for rows in data.values()):>7,}")
 
 
 if __name__ == "__main__":
