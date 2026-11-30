@@ -8,6 +8,11 @@ repos:
   # local hooks, so the versions are the ones in uv.lock
   - repo: local
     hooks:
+      - id: no-env-files # gitleaks misses passwords without a known format
+        name: no .env files
+        entry: .env files hold passwords and must not be committed
+        language: fail
+        files: (^|/)\.env$
       - id: ruff-check
         name: ruff check
         entry: uv run ruff check
