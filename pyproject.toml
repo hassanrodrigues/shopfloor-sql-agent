@@ -11,8 +11,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 
 [tool.pytest.ini_options]
@@ -26,3 +28,8 @@ extend-select = ["C901"]  # keep functions simple
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
+
+[tool.mypy]
+files = ["data", "tests"]
+mypy_path = "data"
+strict = true

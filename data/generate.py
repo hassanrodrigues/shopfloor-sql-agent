@@ -10,21 +10,22 @@ documented in data/README.md.
 import os
 import random
 from dataclasses import fields, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from operator import attrgetter
 from pathlib import Path
+from typing import Any
 
 import factory
 import psycopg
 from dotenv import load_dotenv
-from factory import END, START, Board, Defect, DowntimeEvent, WorkOrder
+from factory import END, START, Board, Dataset, Defect, DowntimeEvent, Machine, Product, WorkOrder
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parent.parent
 SEED = 42
 
 
-def shift_of(ts):
+def shift_of(ts: datetime) -> str:
     if 6 <= ts.hour < 14:
         return "A"
     if 14 <= ts.hour < 22:
@@ -32,12 +33,12 @@ def shift_of(ts):
     return "C"
 
 
-def weighted_choice(rng, weights):
+def weighted_choice(rng: random.Random, weights: dict[str, int]) -> str:
     """Pick one key of a {option: weight} dictionary."""
     return rng.choices(list(weights), list(weights.values()))[0]
 
 
-def component_ref(rng, defect_type):
+def component_ref(rng: random.Random, defect_type: str) -> str | None:
     if rng.random() < factory.UNREADABLE_REF_RATE:
         return None
     prefix = rng.choice(factory.REF_PREFIXES[defect_type])
@@ -47,7 +48,7 @@ def component_ref(rng, defect_type):
 class LineSimulator:
     """Walks one line through the 90 days. Each step either stops the line or makes a board."""
 
-    def __init__(self, rng, line_id, data):
+    def __init__(self, rng: random.Random, line_id: int, data: Dataset) -> None:
         self.rng = rng
         self.line_id = line_id
         self.data = data
@@ -56,8 +57,8 @@ class LineSimulator:
         self.aoi = self.first_machine("aoi")
 
         self.now = START
-        self.work_order = None
-        self.product = None
+        self.work_order: WorkOrder  # both set by start_work_order
+        self.product: Product
         self.boards_in_order = 0
         self.boards_in_line = 0
         self.oven_needs_fix = line_id == factory.REFLOW_LINE
@@ -69,10 +70,10 @@ class LineSimulator:
         # every line ends the period with a stop that is still open
         self.final_stop_at = END - timedelta(minutes=rng.randint(30, 180))
 
-    def first_machine(self, machine_type):
+    def first_machine(self, machine_type: str) -> Machine:
         return next(m for m in self.machines if m.machine_type == machine_type)
 
-    def time_to_failure(self, machine):
+    def time_to_failure(self, machine: Machine) -> timedelta:
         mtbf = factory.MTBF_HOURS[machine.machine_type]
         if machine.machine_id == factory.BAD_PNP:
             mtbf = factory.BAD_PNP_MTBF_HOURS
@@ -80,15 +81,17 @@ class LineSimulator:
 
     # --- Main loop ---
 
-    def run(self):
+    def run(self) -> None:
+        self.start_work_order()
         while self.now < END:
             self.step()
         self.plan_next_work_order()
 
-    def step(self):
+    def step(self) -> None:
         if self.now >= self.final_stop_at:
             self.final_stop()
-        elif self.work_order is None or self.boards_in_order == self.work_order.planned_qty:
+        elif self.boards_in_order == self.work_order.planned_qty:
+            self.close_work_order()
             self.start_work_order()
         elif min(self.next_maintenance.values()) <= self.now:
             self.do_maintenance()
@@ -101,12 +104,14 @@ class LineSimulator:
 
     # --- Stops: each one moves the clock forward ---
 
-    def stop(self, machine_id, reason, planned=False, minutes=None):
+    def stop(
+        self, machine_id: str, reason: str, planned: bool = False, minutes: float | None = None
+    ) -> None:
         if minutes is None:
             minutes = factory.TYPICAL_STOP_MINUTES[reason] * self.rng.lognormvariate(0, 0.5)
         note = self.operator_note(reason)
         end = self.now + timedelta(seconds=round(minutes * 60))
-        self.data["downtime_events"].append(
+        self.data.downtime_events.append(
             DowntimeEvent(
                 event_id=0,  # numbered at the end
                 machine_id=machine_id,
@@ -119,7 +124,7 @@ class LineSimulator:
         )
         self.now = end
 
-    def operator_note(self, reason):
+    def operator_note(self, reason: str) -> str | None:
         if self.rng.random() >= factory.NOTE_RATE:
             return None
         n = self.line_id
@@ -131,32 +136,33 @@ class LineSimulator:
             model=self.product.pcb_model,
         )
 
-    def do_maintenance(self):
-        machine = min(self.next_maintenance, key=self.next_maintenance.get)
+    def do_maintenance(self) -> None:
+        machine = min(self.next_maintenance, key=self.next_maintenance.__getitem__)
         self.stop(machine.machine_id, "PM", planned=True)
         self.next_maintenance[machine] += timedelta(days=7)
 
-    def handle_failure(self):
-        machine = min(self.next_failure, key=self.next_failure.get)
+    def handle_failure(self) -> None:
+        machine = min(self.next_failure, key=self.next_failure.__getitem__)
         reason = weighted_choice(self.rng, factory.FAILURE_REASONS[machine.machine_type])
         self.stop(machine.machine_id, reason)
         self.next_failure[machine] = self.now + self.time_to_failure(machine)
 
-    def fix_oven(self):
+    def fix_oven(self) -> None:
         self.stop(factory.REFLOW_OVEN, "PROFILE_ADJ")
         self.oven_needs_fix = False
 
-    def final_stop(self):
+    def final_stop(self) -> None:
         machine = self.rng.choice(self.machines)
         minutes_left = (END - self.now).total_seconds() / 60
         self.stop(machine.machine_id, "OTHER", minutes=minutes_left + 240)
 
     # --- Work orders ---
 
-    def start_work_order(self):
-        if self.work_order:
-            self.work_order.end_ts = self.data["boards"][-1].produced_ts
-            self.work_order.status = "closed"
+    def close_work_order(self) -> None:
+        self.work_order.end_ts = self.data.boards[-1].produced_ts
+        self.work_order.status = "closed"
+
+    def start_work_order(self) -> None:
         products = factory.LINE_PRODUCTS[self.line_id]
         self.product = self.find_product(self.rng.choice(products))
         self.stop(self.first_machine("pick_and_place").machine_id, "SETUP", planned=True)
@@ -165,7 +171,7 @@ class LineSimulator:
         )
         self.boards_in_order = 0
 
-    def plan_next_work_order(self):
+    def plan_next_work_order(self) -> None:
         """Order already released by planning, not started yet."""
         product_id = self.rng.choice(factory.LINE_PRODUCTS[self.line_id])
         qty = self.random_qty()
@@ -173,9 +179,11 @@ class LineSimulator:
             product_id, qty, END + timedelta(hours=self.rng.randint(2, 30)), "planned"
         )
 
-    def add_work_order(self, product_id, planned_qty, start_ts, status):
+    def add_work_order(
+        self, product_id: int, planned_qty: int, start_ts: datetime, status: str
+    ) -> WorkOrder:
         work_order = WorkOrder(
-            wo_id=f"{self.line_id}-{len(self.data['work_orders'])}",  # renumbered at the end
+            wo_id=f"{self.line_id}-{len(self.data.work_orders)}",  # renumbered at the end
             product_id=product_id,
             line_id=self.line_id,
             planned_qty=planned_qty,
@@ -183,18 +191,18 @@ class LineSimulator:
             end_ts=None,
             status=status,
         )
-        self.data["work_orders"].append(work_order)
+        self.data.work_orders.append(work_order)
         return work_order
 
-    def find_product(self, product_id):
+    def find_product(self, product_id: int) -> Product:
         return next(p for p in factory.PRODUCTS if p.product_id == product_id)
 
-    def random_qty(self):
+    def random_qty(self) -> int:
         return self.rng.randint(25, 90) * 10
 
     # --- Boards and defects ---
 
-    def produce_board(self):
+    def produce_board(self) -> None:
         cycle_time = self.product.ideal_cycle_time_s * self.rng.uniform(1.05, 1.35)
         self.now += timedelta(seconds=round(cycle_time))
         if self.now >= END:
@@ -204,8 +212,8 @@ class LineSimulator:
         serial = f"SN{self.line_id}{self.boards_in_line:06d}"
         defects = self.real_defects(serial) + self.oven_defects(serial) + self.false_calls(serial)
         first_pass = not any(d.confirmed for d in defects)
-        self.data["defects"].extend(defects)
-        self.data["boards"].append(
+        self.data.defects.extend(defects)
+        self.data.boards.append(
             Board(
                 board_serial=serial,
                 wo_id=self.work_order.wo_id,
@@ -216,12 +224,12 @@ class LineSimulator:
             )
         )
 
-    def final_status(self, first_pass):
+    def final_status(self, first_pass: bool) -> str:
         if first_pass:
             return "ok"
         return "scrapped" if self.rng.random() < factory.SCRAP_RATE else "reworked"
 
-    def real_defects(self, serial):
+    def real_defects(self, serial: str) -> list[Defect]:
         rate = factory.BASE_DEFECT_RATE + (
             self.product.components_per_board / 1000 * factory.DEFECT_RATE_PER_1000_COMPONENTS
         )
@@ -233,14 +241,14 @@ class LineSimulator:
         count = 1 + (self.rng.random() < 0.25) + (self.rng.random() < 0.05)
         return [self.real_defect(serial) for _ in range(count)]
 
-    def real_defect(self, serial):
+    def real_defect(self, serial: str) -> Defect:
         defect_type = weighted_choice(self.rng, factory.DEFECT_WEIGHTS)
         seen_by_spi = (
             defect_type in factory.PASTE_DEFECTS and self.rng.random() < factory.SPI_CATCH_RATE
         )
         return self.defect(serial, self.spi if seen_by_spi else self.aoi, defect_type, True)
 
-    def oven_defects(self, serial):
+    def oven_defects(self, serial: str) -> list[Defect]:
         """Line 2, reflow week: bridges form in the oven, so only the AOI sees them."""
         drifting = (
             self.line_id == factory.REFLOW_LINE
@@ -250,7 +258,7 @@ class LineSimulator:
             return [self.defect(serial, self.aoi, "solder_bridge", True)]
         return []
 
-    def false_calls(self, serial):
+    def false_calls(self, serial: str) -> list[Defect]:
         found = []
         aoi_rate = factory.AOI_FALSE_CALL_RATE
         if self.aoi.machine_id == factory.NOISY_AOI:
@@ -263,7 +271,7 @@ class LineSimulator:
             found.append(self.defect(serial, self.spi, defect_type, False))
         return found
 
-    def defect(self, serial, station, defect_type, confirmed):
+    def defect(self, serial: str, station: Machine, defect_type: str, confirmed: bool) -> Defect:
         # the SPI inspects minutes before the board leaves the line, the AOI right before
         earliest, latest = (240, 540) if station == self.spi else (30, 120)
         seconds_before = self.rng.randint(earliest, latest)
@@ -278,9 +286,9 @@ class LineSimulator:
         )
 
 
-def add_dirt(rng, data):
+def add_dirt(rng: random.Random, data: Dataset) -> None:
     """Real factory data is messy: events never closed, typed code variants, duplicates."""
-    events, defects = data["downtime_events"], data["defects"]
+    events, defects = data.downtime_events, data.defects
 
     closed_unplanned = [e for e in events if not e.planned and e.end_ts is not None]
     for event in rng.sample(closed_unplanned, factory.OPEN_EVENTS):
@@ -293,45 +301,44 @@ def add_dirt(rng, data):
     defects += duplicates(rng, defects, factory.DUPLICATE_DEFECT_RATE)
 
 
-def code_variant(rng, code):
+def code_variant(rng: random.Random, code: str) -> str:
     return rng.choice(
         [code.lower(), code.replace("_", " ").title(), code.replace("_", "-"), code + " "]
     )
 
 
-def duplicates(rng, rows, rate):
+def duplicates[Row: (Defect, DowntimeEvent)](
+    rng: random.Random, rows: list[Row], rate: float
+) -> list[Row]:
     return [replace(row) for row in rng.sample(rows, round(len(rows) * rate))]
 
 
-def assign_ids(data):
+def assign_ids(data: Dataset) -> None:
     """Number the rows in time order, like an ERP/MES would."""
-    data["work_orders"].sort(key=lambda w: w.start_ts)
-    new_ids = {w.wo_id: f"WO-{i:05d}" for i, w in enumerate(data["work_orders"], 1)}
-    for row in data["work_orders"] + data["boards"]:
-        row.wo_id = new_ids[row.wo_id]
+    data.work_orders.sort(key=lambda w: w.start_ts)
+    new_ids = {w.wo_id: f"WO-{i:05d}" for i, w in enumerate(data.work_orders, 1)}
+    for work_order in data.work_orders:
+        work_order.wo_id = new_ids[work_order.wo_id]
+    for board in data.boards:
+        board.wo_id = new_ids[board.wo_id]
 
-    data["defects"].sort(key=lambda d: (d.detected_ts, d.board_serial))
-    for i, defect in enumerate(data["defects"], 1):
+    data.defects.sort(key=lambda d: (d.detected_ts, d.board_serial))
+    for i, defect in enumerate(data.defects, 1):
         defect.defect_id = i
 
-    data["downtime_events"].sort(key=lambda e: (e.start_ts, e.machine_id))
-    for i, event in enumerate(data["downtime_events"], 1):
+    data.downtime_events.sort(key=lambda e: (e.start_ts, e.machine_id))
+    for i, event in enumerate(data.downtime_events, 1):
         event.event_id = i
 
 
-def build_dataset(seed=SEED):
-    """Return {table: rows}, in an order that respects the foreign keys."""
+def build_dataset(seed: int = SEED) -> Dataset:
     rng = random.Random(seed)
-    data = {
-        "lines": factory.LINES,
-        "machines": factory.MACHINES,
-        "products": factory.PRODUCTS,
-        "downtime_reasons": factory.DOWNTIME_REASONS,
-        "work_orders": [],
-        "boards": [],
-        "defects": [],
-        "downtime_events": [],
-    }
+    data = Dataset(
+        lines=factory.LINES,
+        machines=factory.MACHINES,
+        products=factory.PRODUCTS,
+        downtime_reasons=factory.DOWNTIME_REASONS,
+    )
     for line in factory.LINES:
         LineSimulator(rng, line.line_id, data).run()
     add_dirt(rng, data)
@@ -339,7 +346,7 @@ def build_dataset(seed=SEED):
     return data
 
 
-def copy_rows(conn, table, rows):
+def copy_rows(conn: psycopg.Connection, table: str, rows: list[Any]) -> None:
     columns = [f.name for f in fields(rows[0])]
     values = attrgetter(*columns)
     query = sql.SQL("COPY {} ({}) FROM STDIN").format(
@@ -350,9 +357,10 @@ def copy_rows(conn, table, rows):
             copy.write_row(values(row))
 
 
-def main():
+def main() -> None:
     load_dotenv(ROOT / ".env")
     data = build_dataset()
+    tables = {f.name: getattr(data, f.name) for f in fields(data)}
     with psycopg.connect(  # one transaction: all or nothing
         host=os.getenv("POSTGRES_HOST", "localhost"),
         port=os.getenv("POSTGRES_PORT", "5432"),
@@ -364,10 +372,10 @@ def main():
         conn.execute(
             sql.SQL("ALTER ROLE agent_ro PASSWORD {}").format(os.environ["AGENT_RO_PASSWORD"])
         )
-        for table, rows in data.items():
+        for table, rows in tables.items():
             copy_rows(conn, table, rows)
             print(f"{table:<17} {len(rows):>7,}")
-    print(f"{'total':<17} {sum(len(rows) for rows in data.values()):>7,}")
+    print(f"{'total':<17} {sum(len(rows) for rows in tables.values()):>7,}")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 No logic here. The simulation that uses these values is in generate.py.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 # --- Table rows (one class per table, fields named after the columns in db/init.sql) ---
@@ -82,6 +82,20 @@ class DowntimeEvent:
     reason_code: str
     planned: bool
     operator_notes: str | None
+
+
+@dataclass
+class Dataset:
+    """All rows. One field per table, in an order that respects the foreign keys."""
+
+    lines: list[Line]
+    machines: list[Machine]
+    products: list[Product]
+    downtime_reasons: list[DowntimeReason]
+    work_orders: list[WorkOrder] = field(default_factory=list)
+    boards: list[Board] = field(default_factory=list)
+    defects: list[Defect] = field(default_factory=list)
+    downtime_events: list[DowntimeEvent] = field(default_factory=list)
 
 
 # --- Period ---
