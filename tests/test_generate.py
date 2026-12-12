@@ -1,3 +1,5 @@
+"""Check that the data generator is deterministic. Needs no database."""
+
 from generate import build_dataset
 
 

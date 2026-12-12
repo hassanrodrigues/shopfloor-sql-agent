@@ -25,7 +25,10 @@ pythonpath = ["data"]
 line-length = 100
 
 [tool.ruff.lint]
-extend-select = ["C901"]  # keep functions simple
+extend-select = [
+    "C901",  # complexity
+    "D100",  # every module starts with a docstring
+]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

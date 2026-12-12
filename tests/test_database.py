@@ -1,7 +1,6 @@
-"""Checks on the loaded database, always connected as agent_ro, the user the agent will use.
+"""Database checks as agent_ro, the agent's user: permissions, glossary SQL, hidden patterns.
 
-Needs Postgres running and data/generate.py executed. Without a database these tests are
-skipped, except on CI, where they must run.
+Needs Postgres loaded by data/generate.py. Skipped without a database, except on CI.
 """
 
 import os
