@@ -16,6 +16,11 @@ repos:
         entry: .env files hold passwords and must not be committed
         language: fail
         files: (^|/)\.env$
+      - id: file-length
+        name: python files have at most 300 lines
+        entry: uv run python scripts/check_file_length.py
+        language: system
+        types: [python]
       - id: ruff-check
         name: ruff check
         entry: uv run ruff check
