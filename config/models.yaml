@@ -1,0 +1,32 @@
+# Models the agent can use. Choose with AGENT_MODEL=haiku|sonnet|local or `ask --model`.
+# Prices in USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
+# (checked on 2026-12-12; the page has no date of its own). Haiku 5.5 prices are for prompts up
+# to 100,000 tokens; one question here uses far less.
+default: haiku
+prices_checked: "2026-12-12"
+
+models:
+  haiku:
+    provider: anthropic
+    id: claude-haiku-5-5
+    # Claude 5.5 models reject a custom temperature; low effort keeps answers short and steady.
+    effort: low
+    max_tokens: 8000
+    input_usd_per_mtok: 0.10
+    output_usd_per_mtok: 0.50
+
+  sonnet:
+    provider: anthropic
+    id: claude-sonnet-5-5
+    effort: low
+    max_tokens: 8000
+    input_usd_per_mtok: 2.00
+    output_usd_per_mtok: 10.00
+
+  # Optional: needs Ollama running with this model pulled. The agent never requires it.
+  local:
+    provider: ollama
+    id: qwen3:8b
+    max_tokens: 8000
+    input_usd_per_mtok: 0
+    output_usd_per_mtok: 0
