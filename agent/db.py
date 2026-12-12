@@ -55,6 +55,7 @@ class Column:
     primary_key: bool = False
     references: str | None = None  # "table.column" for a foreign key
     examples: list[str] = field(default_factory=list)
+    format_note: str = ""  # leading zeros or "unknown" stored as '-' or 0 (see format_note)
 
 
 @dataclass
@@ -116,6 +117,43 @@ def sample_values(
     )
     values = [str(to_json(row[0])) for row in conn.execute(query)]
     return [v if len(v) <= MAX_EXAMPLE_CHARS else v[:MAX_EXAMPLE_CHARS] + "…" for v in values]
+
+
+# Values that often mean "unknown" instead of NULL, as the prompt shows them: lowercase value.
+SENTINELS = {"''": "", "'-'": "-", "0": "0", "'NA'": "na", "'N/A'": "n/a", "'None'": "none"}
+SENTINELS |= {"'null'": "null", "'unknown'": "unknown"}
+NOTE_QUERY = """
+SELECT count(*), count(DISTINCT v), count(*) FILTER (WHERE v IS NULL),
+       count(*) FILTER (WHERE v ~ '^0[0-9]+$'), {sentinels}
+FROM (SELECT {col}::text AS v FROM {table} LIMIT 10000) AS s
+"""
+MIN_SHARE = 0.01  # a case must reach 1% of the sampled rows to get a note
+
+
+def format_note(conn: psycopg.Connection[Any], table: str, column: str) -> str:
+    """What the examples may hide: codes with a leading zero, "unknown" stored as '-' or 0."""
+    sentinels = sql.SQL(", ").join(
+        sql.SQL("count(*) FILTER (WHERE lower(v) = {})").format(sql.Literal(value))
+        for value in SENTINELS.values()
+    )
+    query = sql.SQL(NOTE_QUERY).format(
+        sentinels=sentinels, col=sql.Identifier(column), table=sql.Identifier(table)
+    )
+    total, distinct, nulls, leading_zero, *counts = conn.execute(query).fetchone() or [0, 0, 0, 0]
+    if not total:
+        return ""
+    notes = []
+    if leading_zero / total >= MIN_SHARE:
+        notes.append("Formato: só dígitos, com zero à esquerda; compare como texto.")
+    shares = {
+        label: n / total
+        for label, n in zip(SENTINELS, counts, strict=True)
+        if n / total >= MIN_SHARE and not (label == "0" and distinct <= 2)  # 0 in a flag is a value
+    }
+    if shares:
+        listed = ", ".join(f"{label} em {share:.0%}" for label, share in shares.items())
+        notes.append(f"Valores especiais: {listed} das linhas; NULL em {nulls / total:.0%}.")
+    return " ".join(notes)
 
 
 def run_query(conn: psycopg.Connection[Any], query: str) -> tuple[list[str], list[list[Any]]]:

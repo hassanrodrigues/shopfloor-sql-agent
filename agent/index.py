@@ -36,6 +36,7 @@ def table_doc(table: db.Table) -> Doc:
         line = f"- {c.name} ({', '.join(notes)})"
         line += f": {c.description}" if c.description else ""
         line += f" Exemplos: {', '.join(c.examples)}" if c.examples else ""
+        line += f" {c.format_note}" if c.format_note else ""
         lines.append(line)
     search = f"{table.name} {table.description or ''} " + " ".join(
         f"{c.name} {c.description or ''}" for c in table.columns
@@ -68,12 +69,13 @@ def load_embedder() -> TextEmbedding:
 
 
 def read_tables(database: str) -> list[db.Table]:
-    """Tables, columns, keys and a few example values per column, read as agent_ro."""
+    """Tables, columns, keys, example values and format notes per column, read as agent_ro."""
     with db.connect(database) as conn:
         tables = db.read_schema(conn)
         for table in tables:
             for column in table.columns:
                 column.examples = db.sample_values(conn, table.name, column.name)
+                column.format_note = db.format_note(conn, table.name, column.name)
     return tables
 
 
