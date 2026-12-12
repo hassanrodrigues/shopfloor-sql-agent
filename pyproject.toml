@@ -28,10 +28,16 @@ line-length = 100
 extend-select = [
     "C901",  # complexity
     "D100",  # every module starts with a docstring
+    "PLR0913",  # too many arguments
+    "PLR0915",  # too many statements
 ]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-statements = 40
 
 [tool.mypy]
 files = ["data", "tests"]
