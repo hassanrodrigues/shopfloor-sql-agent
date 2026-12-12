@@ -7,12 +7,14 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import cast
 
 from dotenv import load_dotenv
 
 from agent.graph import build_graph
 from agent.index import SchemaIndex
-from agent.llm import LLM
+from agent.llm import LLM, ModelRefusal
+from agent.nodes.router import REFUSED
 from agent.record import RunRecord, build_record, save_record
 from agent.state import Context, State
 
@@ -56,7 +58,11 @@ class Agent:
         with self.lock:
             inputs: State = {"question": question, "hint": hint or ""}
             start = time.perf_counter()
-            state: State = self.graph.invoke(inputs, context=context)  # type: ignore[assignment]
+            try:
+                state = cast(State, self.graph.invoke(inputs, context=context))
+            except ModelRefusal as refusal:
+                # ponytail: calls made before the refusing node are not kept; rare, small cost
+                state = {"route": "refused", "answer": REFUSED, "llm_calls": [refusal.call]}
             elapsed = time.perf_counter() - start
         record = build_record(question, state, self.llm, self.database, elapsed)
         if runs_dir:

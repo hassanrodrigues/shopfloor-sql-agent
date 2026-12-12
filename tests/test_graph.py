@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from agent import db
 from agent.graph import build_graph
 from agent.index import Doc, SchemaIndex
-from agent.llm import LLM, LLMCall, Schema
+from agent.llm import LLM, LLMCall, ModelRefusal, Schema
 from agent.state import Context, State
 
 CALL: LLMCall = {"node": "fake", "input_tokens": 10, "output_tokens": 5, "latency_s": 0.0}
@@ -40,6 +40,7 @@ class FakeLLM(LLM):
     """Answers each node from a script instead of calling a model."""
 
     def __init__(self, route: str = "sql", rejections: int = 0, sql: str = "") -> None:
+        """route="refused" makes the router call end in the model's safety refusal."""
         self.name, self.settings = "fake", {"input_usd_per_mtok": 0, "output_usd_per_mtok": 0}
         self.route = route
         self.rejections = rejections  # the reviewer rejects this many times, then approves
@@ -48,6 +49,8 @@ class FakeLLM(LLM):
     def ask_structured(
         self, node: str, messages: list[BaseMessage], schema: type[Schema]
     ) -> tuple[Schema, LLMCall]:
+        if node == "router" and self.route == "refused":
+            raise ModelRefusal(node, CALL)
         if node == "router":
             return schema.model_validate({"route": self.route, "reply": "Qual critério?"}), CALL
         self.rejections -= 1
@@ -144,4 +147,12 @@ def test_generator_can_conclude_there_is_no_data(executed: list[str]) -> None:
     state = run(FakeLLM(sql="SEM_DADOS: o banco não registra consumo de energia."))
     assert state["path"] == ["router", "retrieve_context", "generate_sql", "answer"]
     assert "consumo de energia" in state["answer"]
+    assert executed == []
+
+
+def test_model_refusal_ends_with_a_fixed_reply(executed: list[str]) -> None:
+    state = run(FakeLLM(route="refused"))
+    assert state["route"] == "refused"
+    assert state["path"] == ["router"]
+    assert "recusou" in state["answer"]
     assert executed == []

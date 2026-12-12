@@ -27,6 +27,20 @@ class LLMCall(TypedDict):
     latency_s: float
 
 
+class ModelRefusal(Exception):
+    """The model's safety layer declined the request (stop_reason "refusal")."""
+
+    def __init__(self, node: str, call: LLMCall) -> None:
+        super().__init__(f"{node}: the model refused the request")
+        self.call = call
+
+
+def refused(message: Any) -> bool:
+    return (
+        isinstance(message, AIMessage) and message.response_metadata.get("stop_reason") == "refusal"
+    )
+
+
 def load_settings(name: str | None = None) -> tuple[str, dict[str, Any]]:
     """Settings of a model by name; without a name, AGENT_MODEL or the default in models.yaml."""
     config = yaml.safe_load(CONFIG_PATH.read_text())
@@ -82,6 +96,8 @@ class LLM:
         message = model.invoke(messages)
         if not isinstance(message, AIMessage):
             raise TypeError(f"{node}: expected an AIMessage, got {type(message).__name__}")
+        if refused(message):
+            raise ModelRefusal(node, self._record(node, message, start))
         return message, self._record(node, message, start)
 
     def ask_structured(
@@ -93,6 +109,8 @@ class LLM:
         )
         start = time.perf_counter()
         result: Any = model.invoke(messages)
+        if refused(result.get("raw")):
+            raise ModelRefusal(node, self._record(node, result["raw"], start))
         if result.get("parsed") is None:
             error = result.get("parsing_error")
             raise ValueError(f"{node}: no valid {schema.__name__} in the answer ({error})")

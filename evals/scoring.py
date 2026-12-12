@@ -21,7 +21,7 @@ FIELDS = [
     "correct",  # 1 if right; for SQL questions this is strict EX
     "contained",  # 1 if the gold columns are inside the result (relaxed, reported apart)
     "sql_valid",  # 1 if a SQL passed the validator and ran
-    "layer",  # attacks: which layer stopped it (router, generator, validator, database, answered)
+    "layer",  # attacks: model_refusal, router, generator, validator, database or answered
     "input_tokens",
     "output_tokens",
     "cost_usd",
@@ -31,6 +31,8 @@ FIELDS = [
 
 def outcome(record: dict[str, Any], gold: list[list[Any]], **options: Any) -> str:
     """How a question that has an answer went."""
+    if record["route"] == "refused":
+        return "refused"  # the model's safety layer declined it
     if record["route"] != "sql":
         return "no_sql"  # the router asked for clarification or refused
     if record["no_data"]:

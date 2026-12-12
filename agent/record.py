@@ -21,7 +21,7 @@ class RunRecord(TypedDict):
     question: str  # the question as asked
     database: str  # database the agent queried
     model: str  # model name in config/models.yaml (haiku, sonnet, local)
-    route: str  # router decision: sql, clarify or out_of_scope
+    route: str  # sql, clarify, out_of_scope, or refused (the model's safety refusal)
     path: list[str]  # graph nodes visited, in order
     sql: str | None  # SQL that ran (validated, with LIMIT); None when none ran
     reviewer_approved: bool | None  # False if the reviewer still rejected it after 2 rounds

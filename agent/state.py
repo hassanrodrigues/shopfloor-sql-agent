@@ -14,7 +14,7 @@ from agent.llm import LLM, LLMCall
 class State(TypedDict, total=False):
     question: str
     hint: str  # optional note that comes with the question (BIRD's "evidence")
-    route: str  # router decision: sql, clarify or out_of_scope
+    route: str  # sql, clarify, out_of_scope, or refused (the model's safety refusal)
     context: str  # tables, columns and glossary entries retrieved for the question
     sql: str  # latest SQL; after validate_sql, the safe version that runs
     no_data: str  # the generator's reason when the data to answer does not exist
