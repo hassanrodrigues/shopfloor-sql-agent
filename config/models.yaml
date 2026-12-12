@@ -1,7 +1,6 @@
 # Models the agent can use. Choose with AGENT_MODEL=haiku|sonnet|local or `ask --model`.
 # Prices in USD per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing
-# (checked on 2026-12-12; the page has no date of its own). Haiku 5.5 prices are for prompts up
-# to 100,000 tokens; one question here uses far less.
+# (checked on 2026-12-12; the page has no date of its own). Each model call is priced on its own.
 default: haiku
 prices_checked: "2026-12-12"
 
@@ -14,6 +13,11 @@ models:
     max_tokens: 8000
     input_usd_per_mtok: 0.10
     output_usd_per_mtok: 0.50
+    # A call whose prompt is over 100,000 input tokens pays these prices for the whole call.
+    long_prompt:
+      above_input_tokens: 100000
+      input_usd_per_mtok: 0.50
+      output_usd_per_mtok: 2.50
 
   sonnet:
     provider: anthropic

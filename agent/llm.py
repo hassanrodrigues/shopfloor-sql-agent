@@ -51,6 +51,19 @@ def create_chat_model(settings: dict[str, Any]) -> BaseChatModel:
     raise ValueError(f"Unknown provider {settings['provider']!r}")
 
 
+def call_cost_usd(call: LLMCall, settings: dict[str, Any]) -> float:
+    """Price of one call. Past the long-prompt limit (Haiku 5.5), the whole call costs more."""
+    prices = settings
+    long_prompt = settings.get("long_prompt")
+    if long_prompt and call["input_tokens"] > long_prompt["above_input_tokens"]:
+        prices = long_prompt
+    dollars = (
+        call["input_tokens"] * prices["input_usd_per_mtok"]
+        + call["output_tokens"] * prices["output_usd_per_mtok"]
+    )
+    return float(dollars) / 1_000_000
+
+
 class LLM:
     def __init__(self, name: str, settings: dict[str, Any]) -> None:
         self.name = name
@@ -86,12 +99,7 @@ class LLM:
         return cast(Schema, result["parsed"]), self._record(node, result["raw"], start)
 
     def cost_usd(self, calls: list[LLMCall]) -> float:
-        dollars = sum(
-            call["input_tokens"] * self.settings["input_usd_per_mtok"]
-            + call["output_tokens"] * self.settings["output_usd_per_mtok"]
-            for call in calls
-        )
-        return round(float(dollars) / 1_000_000, 6)
+        return round(sum(call_cost_usd(call, self.settings) for call in calls), 6)
 
     @staticmethod
     def _record(node: str, message: AIMessage, start: float) -> LLMCall:
