@@ -1,0 +1,12 @@
+# Only what the Dockerfile copies goes into the build context; secrets never do.
+*
+!pyproject.toml
+!uv.lock
+!agent/
+!config/
+!knowledge/
+!demo/
+!data/
+!db/init.sql
+**/__pycache__
+demo/build_cache.py

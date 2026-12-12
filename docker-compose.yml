@@ -1,3 +1,5 @@
+# `docker compose up`: Postgres, the seed (loads the synthetic data on the first start) and the demo
+# on http://127.0.0.1:8000. For development with the database only: `docker compose up -d db`.
 services:
   db:
     image: postgres:16.16
@@ -14,6 +16,41 @@ services:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -d factory"]
       interval: 2s
       retries: 15
+
+  # Runs once and exits. The only service with the admin password; skips if the data is loaded.
+  seed:
+    build: .
+    image: shopfloor-sql-agent-demo
+    command: ["python", "data/generate.py", "--if-empty"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      FACTORY_ADMIN_PASSWORD: ${FACTORY_ADMIN_PASSWORD:?set it in .env}
+      AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?set it in .env}
+      DEMO_APP_PASSWORD: ${DEMO_APP_PASSWORD:?set it in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build: .
+    image: shopfloor-sql-agent-demo
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?set it in .env}
+      DEMO_APP_PASSWORD: ${DEMO_APP_PASSWORD:?set it in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set it in .env}
+      API_KEY: ${API_KEY:?set it in .env} # POST /ask is published too: it must require the key
+      DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:?set it in .env}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-} # empty: the connection's IP
+      AGENT_MODEL: haiku
+      CONTEXT_MODE: full
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
