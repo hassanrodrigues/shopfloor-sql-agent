@@ -1,4 +1,4 @@
-retrieval,rss_mb
-dense,833
-bm25,244
+context_mode,rss_mb
 full,243
+rag,875
+bm25,245

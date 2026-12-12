@@ -2,8 +2,9 @@
 
 Writes one CSV per model and run to evals/results/; evals/report.py turns them into tables.
 python -m evals.run --models haiku,sonnet --run 1   (the local model: --models local)
-Ablation: --retrieval full (whole schema and glossary in the prompt), --retrieval bm25,
---glossary none. The variant goes into the model label, e.g. "sonnet · bm25".
+Context is rag by default here, as in the published runs. Ablation: --context full (whole schema
+and glossary in the prompt), --context bm25, --glossary none. The variant goes into the model
+label, e.g. "haiku · bm25".
 """
 
 import argparse
@@ -15,7 +16,7 @@ import yaml
 from dotenv import load_dotenv
 
 from agent import db
-from agent.index import RETRIEVALS
+from agent.index import CONTEXT_MODES
 from agent.nodes.validate_sql import UnsafeSQLError, validate
 from agent.runner import ROOT, RUNS_DIR, Agent
 from evals.scoring import score_sql, usage, write_csv
@@ -104,12 +105,12 @@ def main() -> None:
     parser.add_argument("--run", type=int, default=1, help="run number, for repeated runs")
     parser.add_argument("--ids", help="only these question ids, comma-separated")
     parser.add_argument("--tag", default="", help="added to the file name, e.g. probe")
-    parser.add_argument("--retrieval", choices=RETRIEVALS, default="dense")
+    parser.add_argument("--context", choices=CONTEXT_MODES, default="rag")
     parser.add_argument("--glossary", help="glossary path, or none (default: the standard one)")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
-    os.environ["AGENT_RETRIEVAL"] = args.retrieval
-    variant = {"full": "contexto inteiro", "bm25": "bm25"}.get(args.retrieval, "")
+    os.environ["CONTEXT_MODE"] = args.context
+    variant = {"full": "contexto inteiro", "bm25": "bm25"}.get(args.context, "")
     variant = "sem glossário" if (args.glossary or "").lower() == "none" else variant
 
     questions = load_questions(set(args.ids.split(",")) if args.ids else None)

@@ -1,6 +1,7 @@
-"""RAG index of one database: its tables (columns, keys, examples) and optional glossary terms.
+"""Context of one database for the prompts: its tables (columns, keys, examples) and glossary terms.
 
-Built without any LLM, once at startup, in an in-memory Qdrant with fastembed (ONNX, no torch).
+CONTEXT_MODE picks how: full sends everything (small schemas, like the factory); rag searches an
+in-memory Qdrant with fastembed (ONNX, no torch), for large schemas like BIRD; bm25 searches words.
 """
 
 import functools
@@ -18,9 +19,9 @@ from agent import db
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "fastembed"
 COLLECTION = "docs"
-# dense: multilingual MiniLM (default). bm25: keyword search. full: no search, everything goes
-# to the prompt. bm25 and full are ablation variants; AGENT_RETRIEVAL picks one.
-RETRIEVALS = ("dense", "bm25", "full")
+# full: no search, every table and term goes to the prompt. rag: multilingual MiniLM embeddings.
+# bm25: keyword search. The ablation in evals/ measured all three (accuracy and memory).
+CONTEXT_MODES = ("full", "rag", "bm25")
 
 
 @dataclass
@@ -61,7 +62,7 @@ def load_embedder() -> TextEmbedding:
     """From the local cache when it is there (no network at startup), otherwise download once.
 
     The ONNX memory arena is off: it saves ~40 MB and the index is tiny anyway.
-    Deploy: download the model while building the Docker image, not when the server starts,
+    Deploy with rag: download the model while building the Docker image, not at server start,
     because Hugging Face rate-limits the model listing (HTTP 429).
     """
     options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "enable_cpu_mem_arena": False}
@@ -101,19 +102,19 @@ class SchemaIndex:
         self,
         tables: list[db.Table],
         glossary: dict[str, Any] | None = None,
-        retrieval: str = "dense",
+        mode: str = "rag",
     ) -> None:
         self.tables = {t.name: t for t in tables}
         self.reference_date: str | None = (glossary or {}).get("data_de_referencia")
         self.docs = [table_doc(t) for t in tables]
         self.docs += [term_doc(term) for term in (glossary or {}).get("termos", [])]
-        self.retrieval = retrieval
-        if retrieval == "full":
+        self.mode = mode
+        if mode == "full":
             return  # nothing to index: search returns every document
         self.client = QdrantClient(":memory:")
         texts = [d.search_text for d in self.docs]
         vectors: list[Any]
-        if retrieval == "bm25":
+        if mode == "bm25":
             idf = models.SparseVectorParams(modifier=models.Modifier.IDF)
             self.client.create_collection(COLLECTION, {}, sparse_vectors_config={"bm25": idf})
             vectors = [{"bm25": sparse(v)} for v in load_bm25().embed(texts)]
@@ -131,20 +132,20 @@ class SchemaIndex:
 
     @classmethod
     def build(
-        cls, database: str, glossary_path: Path | None = None, retrieval: str = "dense"
+        cls, database: str, glossary_path: Path | None = None, mode: str = "rag"
     ) -> "SchemaIndex":
         """Read the schema and example values as agent_ro, then index them."""
         glossary = yaml.safe_load(glossary_path.read_text()) if glossary_path else None
-        return cls(read_tables(database), glossary, retrieval)
+        return cls(read_tables(database), glossary, mode)
 
     @property
     def allowed_tables(self) -> set[str]:
         return set(self.tables)
 
     def search(self, question: str, tables: int = 4, terms: int = 3) -> list[Doc]:
-        if self.retrieval == "full":
+        if self.mode == "full":
             return list(self.docs)
-        using = "bm25" if self.retrieval == "bm25" else None
+        using = "bm25" if self.mode == "bm25" else None
         query: Any
         if using:
             query = sparse(next(iter(load_bm25().query_embed(question))))

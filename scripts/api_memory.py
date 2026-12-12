@@ -1,6 +1,6 @@
-"""Resident memory (RSS) of the API after startup, for each retrieval mode. Linux only.
+"""Resident memory (RSS) of the API after startup, for each CONTEXT_MODE. Linux only.
 
-No model is called: the index is built at startup, which is where retrieval costs memory.
+No model is called: the context is built at startup, which is where the modes differ.
 Saves evals/results/api_memory.csv. Run: uv run python scripts/api_memory.py
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 PORT = "8765"
 OUT = Path(__file__).resolve().parent.parent / "evals" / "results" / "api_memory.csv"
-MODES = ("dense", "bm25", "full")
+MODES = ("full", "rag", "bm25")
 
 
 def rss_mb(pid: int) -> float:
@@ -25,7 +25,7 @@ def rss_mb(pid: int) -> float:
 
 
 def measure(mode: str) -> float:
-    env = os.environ | {"AGENT_RETRIEVAL": mode, "API_PORT": PORT}
+    env = os.environ | {"CONTEXT_MODE": mode, "API_PORT": PORT}
     server = subprocess.Popen(
         [sys.executable, "-m", "agent.api"], env=env, stderr=subprocess.DEVNULL
     )
@@ -43,9 +43,9 @@ def measure(mode: str) -> float:
 
 
 if __name__ == "__main__":
-    rows = [{"retrieval": mode, "rss_mb": round(measure(mode))} for mode in MODES]
+    rows = [{"context_mode": mode, "rss_mb": round(measure(mode))} for mode in MODES]
     with OUT.open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=["retrieval", "rss_mb"])
+        writer = csv.DictWriter(file, fieldnames=["context_mode", "rss_mb"])
         writer.writeheader()
         writer.writerows(rows)
     print(rows)

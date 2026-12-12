@@ -42,9 +42,9 @@ class Agent:
         load_dotenv(ROOT / ".env")
         self.database: str = database or os.getenv("AGENT_DATABASE") or "factory"
         self.llm = LLM.from_config(model)
-        retrieval = os.getenv("AGENT_RETRIEVAL", "dense")  # see agent/index.py RETRIEVALS
+        mode = os.getenv("CONTEXT_MODE", "full")  # full, rag or bm25: see agent/index.py
         self.index = index or SchemaIndex.build(
-            self.database, glossary_path(glossary or os.getenv("AGENT_GLOSSARY")), retrieval
+            self.database, glossary_path(glossary or os.getenv("AGENT_GLOSSARY")), mode
         )
         self.graph = build_graph()
         # ponytail: one question at a time keeps memory flat on a small VPS; drop it to go parallel
