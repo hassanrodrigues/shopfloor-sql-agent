@@ -1,5 +1,6 @@
 -- Synthetic SMT factory schema.
--- Run by data/generate.py as factory_admin on every load: it drops and recreates all tables.
+-- Run by data/generate.py as factory_admin on every load: it drops and recreates the factory
+-- tables (the demo counters at the end are kept).
 -- Timestamps are local factory time (no time zone), as most MES exports are.
 
 DROP TABLE IF EXISTS defects, downtime_events, downtime_reasons, boards, work_orders,
@@ -121,3 +122,32 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO agent_ro;
 GRANT SELECT ON lines, machines, products, work_orders, boards, defects,
     downtime_events, downtime_reasons TO agent_ro;
+
+-- Usage counters of the public demo (demo/limits.py), written by demo_app. They survive reloads,
+-- and agent_ro has no USAGE on this schema, so it can neither read nor write them.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'demo_app') THEN
+        CREATE ROLE demo_app LOGIN;
+    END IF;
+END
+$$;
+
+GRANT CONNECT ON DATABASE factory TO demo_app;
+CREATE SCHEMA IF NOT EXISTS demo;
+REVOKE ALL ON SCHEMA demo FROM PUBLIC;
+GRANT USAGE ON SCHEMA demo TO demo_app;
+
+CREATE TABLE IF NOT EXISTS demo.questions (  -- one row per free question, kept for one day
+    ip       text NOT NULL,
+    asked_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS questions_ip_asked_at ON demo.questions (ip, asked_at);
+
+CREATE TABLE IF NOT EXISTS demo.daily_tokens (  -- input + output tokens spent per day
+    day    date PRIMARY KEY,
+    tokens bigint NOT NULL
+);
+
+GRANT SELECT, INSERT, DELETE ON demo.questions TO demo_app;
+GRANT SELECT, INSERT, UPDATE ON demo.daily_tokens TO demo_app;

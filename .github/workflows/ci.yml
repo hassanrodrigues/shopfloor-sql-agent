@@ -28,6 +28,7 @@ jobs:
     env: # throwaway values: this database only exists while the job runs
       FACTORY_ADMIN_PASSWORD: ci-only
       AGENT_RO_PASSWORD: ci-only
+      DEMO_APP_PASSWORD: ci-only
 
     steps:
       # actions are pinned by commit, because a tag can be moved

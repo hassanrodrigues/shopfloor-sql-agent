@@ -1,8 +1,10 @@
 """Build the synthetic dataset and load it into Postgres: `uv run python data/generate.py`.
 
 Runs simulation.py for each line, adds dirty data and recreates the tables (db/init.sql).
+With --if-empty it loads only when nothing is there yet (the demo's seed service, first start).
 """
 
+import argparse
 import os
 import random
 from dataclasses import fields, replace
@@ -92,10 +94,19 @@ def copy_rows(conn: psycopg.Connection, table: str, rows: list[Any]) -> None:
             copy.write_row(values(row))
 
 
+# Data and demo counters are created in the same transaction, so both exist or neither does.
+LOADED_QUERY = (
+    "SELECT to_regclass('public.boards') IS NOT NULL"
+    " AND to_regclass('demo.daily_tokens') IS NOT NULL"
+)
+ROLE_PASSWORDS = {"agent_ro": "AGENT_RO_PASSWORD", "demo_app": "DEMO_APP_PASSWORD"}
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--if-empty", action="store_true", help="skip if already loaded")
+    args = parser.parse_args()
     load_dotenv(ROOT / ".env")
-    data = build_dataset()
-    tables = {f.name: getattr(data, f.name) for f in fields(data)}
     with psycopg.connect(  # one transaction: all or nothing
         host=os.getenv("POSTGRES_HOST", "localhost"),
         port=os.getenv("POSTGRES_PORT", "5432"),
@@ -103,10 +114,15 @@ def main() -> None:
         user="factory_admin",
         password=os.environ["FACTORY_ADMIN_PASSWORD"],
     ) as conn:
+        if args.if_empty and (conn.execute(LOADED_QUERY).fetchone() or [False])[0]:
+            print("Dados já carregados: nada a fazer.")
+            return
+        data = build_dataset()
+        tables = {f.name: getattr(data, f.name) for f in fields(data)}
         conn.execute((ROOT / "db" / "init.sql").read_text())
-        conn.execute(
-            sql.SQL("ALTER ROLE agent_ro PASSWORD {}").format(os.environ["AGENT_RO_PASSWORD"])
-        )
+        for role, variable in ROLE_PASSWORDS.items():
+            password = sql.SQL("ALTER ROLE {} PASSWORD {}")
+            conn.execute(password.format(sql.Identifier(role), os.environ[variable]))
         for table, rows in tables.items():
             copy_rows(conn, table, rows)
             print(f"{table:<17} {len(rows):>7,}")

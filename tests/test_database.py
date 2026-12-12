@@ -121,6 +121,23 @@ def test_agent_only_reads_the_factory_tables(db: psycopg.Connection) -> None:
     assert set(grants) == {(table, "SELECT") for table in TABLES}
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM demo.questions",
+        "SELECT * FROM demo.daily_tokens",
+        "INSERT INTO demo.questions (ip) VALUES ('203.0.113.1')",
+        "UPDATE demo.daily_tokens SET tokens = 0",
+        "DELETE FROM demo.questions",
+    ],
+)
+def test_agent_cannot_touch_the_demo_counters(db: psycopg.Connection, statement: str) -> None:
+    """The demo's usage counters belong to demo_app; agent_ro has no access to their schema."""
+    db.execute("SET TRANSACTION READ WRITE")
+    with pytest.raises(errors.InsufficientPrivilege, match="schema demo"):
+        db.execute(statement)
+
+
 def test_agent_cannot_open_other_databases(db: psycopg.Connection) -> None:
     with pytest.raises(psycopg.OperationalError, match="permission denied for database"):
         connect("postgres")
