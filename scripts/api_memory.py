@@ -1,9 +1,10 @@
 """Resident memory (RSS) of the API after startup, for each retrieval mode. Linux only.
 
 No model is called: the index is built at startup, which is where retrieval costs memory.
-Run: uv run python scripts/api_memory.py
+Saves evals/results/api_memory.csv. Run: uv run python scripts/api_memory.py
 """
 
+import csv
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 PORT = "8765"
+OUT = Path(__file__).resolve().parent.parent / "evals" / "results" / "api_memory.csv"
 MODES = ("dense", "bm25", "full")
 
 
@@ -41,5 +43,9 @@ def measure(mode: str) -> float:
 
 
 if __name__ == "__main__":
-    for mode in MODES:
-        print(f"{mode}: {measure(mode):.0f} MB")
+    rows = [{"retrieval": mode, "rss_mb": round(measure(mode))} for mode in MODES]
+    with OUT.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=["retrieval", "rss_mb"])
+        writer.writeheader()
+        writer.writerows(rows)
+    print(rows)
