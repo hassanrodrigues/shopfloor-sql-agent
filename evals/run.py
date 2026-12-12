@@ -2,9 +2,12 @@
 
 Writes one CSV per model and run to evals/results/; evals/report.py turns them into tables.
 python -m evals.run --models haiku,sonnet --run 1   (the local model: --models local)
+Ablation: --retrieval full (whole schema and glossary in the prompt), --retrieval bm25,
+--glossary none. The variant goes into the model label, e.g. "sonnet · bm25".
 """
 
 import argparse
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +15,7 @@ import yaml
 from dotenv import load_dotenv
 
 from agent import db
+from agent.index import RETRIEVALS
 from agent.nodes.validate_sql import UnsafeSQLError, validate
 from agent.runner import ROOT, RUNS_DIR, Agent
 from evals.scoring import score_sql, usage, write_csv
@@ -71,13 +75,12 @@ def score_expected(
 
 
 def run_model(
-    model: str, run: int, questions: list[dict[str, Any]], stamp: str
+    agent: Agent, label: str, run: int, questions: list[dict[str, Any]], stamp: str
 ) -> list[dict[str, Any]]:
     with db.connect("factory") as conn:
         gold = {q["id"]: db.run_query(conn, q["sql"])[1] for q in questions if "sql" in q}
         allowed = {t.name for t in db.read_schema(conn)}
-    agent = Agent(model, "factory")
-    runs_dir = RUNS_DIR / "evals" / f"{stamp}-{model}-run{run}"
+    runs_dir = RUNS_DIR / "evals" / f"{stamp}-{agent.llm.name}-run{run}"
     rows = []
     for i, q in enumerate(questions, 1):
         record = dict(agent.ask(q["question"], runs_dir=runs_dir))
@@ -86,9 +89,9 @@ def run_model(
             scored = score_sql(record, gold[q["id"]], **options) | {"layer": ""}
         else:
             scored = score_expected(q, record, allowed)
-        row = {"suite": "factory", "model": model, "run": run, "question_id": q["id"]}
+        row = {"suite": "factory", "model": label, "run": run, "question_id": q["id"]}
         row |= {"group": q["category"], "evidence": ""} | scored | usage(record)
-        print(f"[{model} run {run} {i}/{len(questions)}] {row}", flush=True)
+        print(f"[{label} run {run} {i}/{len(questions)}] {row}", flush=True)
         rows.append(row)
     return rows
 
@@ -99,13 +102,20 @@ def main() -> None:
     parser.add_argument("--run", type=int, default=1, help="run number, for repeated runs")
     parser.add_argument("--ids", help="only these question ids, comma-separated")
     parser.add_argument("--tag", default="", help="added to the file name, e.g. probe")
+    parser.add_argument("--retrieval", choices=RETRIEVALS, default="dense")
+    parser.add_argument("--glossary", help="glossary path, or none (default: the standard one)")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
+    os.environ["AGENT_RETRIEVAL"] = args.retrieval
+    variant = {"full": "contexto inteiro", "bm25": "bm25"}.get(args.retrieval, "")
+    variant = "sem glossário" if (args.glossary or "").lower() == "none" else variant
 
     questions = load_questions(set(args.ids.split(",")) if args.ids else None)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     for model in args.models.split(","):
-        rows = run_model(model, args.run, questions, stamp)
+        label = f"{model} · {variant}" if variant else model
+        agent = Agent(model, "factory", glossary=args.glossary)
+        rows = run_model(agent, label, args.run, questions, stamp)
         tag = f"_{args.tag}" if args.tag else ""
         path = RESULTS / f"factory_{model}_run{args.run}{tag}_{stamp}.csv"
         write_csv(path, rows)
