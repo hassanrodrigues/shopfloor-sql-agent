@@ -50,7 +50,8 @@ termos:
     definicao: >
       defects e downtime_events têm algumas linhas repetidas (leitura dupla da AOI, apontamento
       duplicado no MES): o id muda e o resto é igual. Ao contar defeitos ou paradas, remova as
-      duplicatas com SELECT DISTINCT em todas as colunas menos o id.
+      duplicatas com SELECT DISTINCT em todas as colunas menos o id. boards não tem duplicatas
+      (board_serial é a chave primária), então FPY, rendimento final e refugo não precisam disso.
     sql: |
       SELECT count(*) AS defeitos_unicos
       FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref,
