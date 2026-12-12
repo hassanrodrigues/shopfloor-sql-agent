@@ -3,6 +3,7 @@
 Built without any LLM, once at startup, in an in-memory Qdrant with fastembed (ONNX, no torch).
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,13 +51,25 @@ def term_doc(term: dict[str, Any]) -> Doc:
     return Doc("term", term["termo"], text, f"{term['termo']} {synonyms} {term['definicao']}")
 
 
+def load_embedder() -> TextEmbedding:
+    """From the local cache when it is there (no network at startup), otherwise download once.
+
+    The ONNX memory arena is off: it saves ~40 MB and the index is tiny anyway.
+    """
+    options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "enable_cpu_mem_arena": False}
+    try:
+        return TextEmbedding(EMBEDDING_MODEL, local_files_only=True, **options)
+    except ValueError:
+        return TextEmbedding(EMBEDDING_MODEL, **options)
+
+
 class SchemaIndex:
     def __init__(self, tables: list[db.Table], glossary: dict[str, Any] | None = None) -> None:
         self.tables = {t.name: t for t in tables}
         self.reference_date: str | None = (glossary or {}).get("data_de_referencia")
         docs = [table_doc(t) for t in tables]
         docs += [term_doc(term) for term in (glossary or {}).get("termos", [])]
-        self.embedder = TextEmbedding(EMBEDDING_MODEL, cache_dir=str(CACHE_DIR))
+        self.embedder = load_embedder()
         vectors = [v.tolist() for v in self.embedder.embed([d.search_text for d in docs])]
         self.client = QdrantClient(":memory:")
         self.client.create_collection(
@@ -97,7 +110,14 @@ class SchemaIndex:
                 COLLECTION, query=vector, query_filter=only_kind, limit=limit
             )
             found += [Doc(**point.payload) for point in result.points if point.payload]
-        return found
+        return found + self.tables_used_by(found)
+
+    def tables_used_by(self, docs: list[Doc]) -> list[Doc]:
+        """Tables that the retrieved glossary formulas use but the search did not bring."""
+        have = {d.name for d in docs if d.kind == "table"}
+        terms = " ".join(d.text for d in docs if d.kind == "term")
+        missing = [t for t in self.tables if t not in have and re.search(rf"\b{t}\b", terms)]
+        return [table_doc(self.tables[t]) for t in missing]
 
     def describe(self, table: str) -> str:
         return table_doc(self.tables[table]).text
