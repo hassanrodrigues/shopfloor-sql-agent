@@ -1,7 +1,8 @@
 """Execution accuracy (EX) of the agent on the BIRD Mini-Dev dev or test questions (splits.json).
 
-Each question runs twice, with and without BIRD's evidence. Run after evals.bird.download:
-python -m evals.bird.run --split dev --model haiku
+Strict EX, the official rule. Writes one CSV per run to evals/results/ (ids and scores only; the
+BIRD text stays in evals/bird/data/). Run after evals.bird.download:
+python -m evals.bird.run --split test --model haiku --evidence both --run 1
 """
 
 import argparse
@@ -15,11 +16,12 @@ from dotenv import load_dotenv
 from agent import db
 from agent.index import SchemaIndex, read_tables
 from agent.runner import Agent
-from evals.bird.download import DATA, REVISION, ROOT
+from evals.bird.download import DATA, ROOT
 from evals.bird.splits import split_questions
-from evals.compare import same_result
+from evals.scoring import score_sql, usage, write_csv
 
 RESULTS = ROOT / "evals" / "results"
+EVIDENCE = {"both": [True, False], "with": [True], "without": [False]}
 
 
 def build_agents(model: str) -> dict[str, Agent]:
@@ -33,87 +35,47 @@ def build_agents(model: str) -> dict[str, Agent]:
     return agents
 
 
-def outcome(record: dict[str, Any], gold_rows: list[list[Any]]) -> str:
-    if record["route"] != "sql":
-        return "no_sql"  # the router asked for clarification or refused
-    if record["no_data"]:
-        return "no_data"  # the generator said the data does not exist: wrong, every question has an answer
-    if record["sql"] is None:
-        return "sql_error"  # no SQL passed validation and ran
-    return "correct" if same_result(record["rows"], gold_rows) else "wrong_result"
-
-
-def run(model: str, questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def run(
+    model: str, run: int, questions: list[dict[str, Any]], modes: list[bool]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the CSV rows and the full details (BIRD data, kept out of git)."""
     with db.connect("bird") as conn:
         gold = {q["question_id"]: db.run_query(conn, q["SQL"])[1] for q in questions}
     agents = build_agents(model)
-    results = []
-    for evidence in (True, False):
+    rows, details = [], []
+    for evidence in modes:
         for i, q in enumerate(questions, 1):
             hint = q["evidence"] if evidence else None
-            record = agents[q["db_id"]].ask(q["question"], hint=hint, runs_dir=None)
-            result = {
-                "question_id": q["question_id"],
-                "db_id": q["db_id"],
-                "difficulty": q["difficulty"],
-                "evidence": evidence,
-                "outcome": outcome(dict(record), gold[q["question_id"]]),
-                "gold_rows": len(gold[q["question_id"]]),
-                **{
-                    k: record[k] for k in ("input_tokens", "output_tokens", "cost_usd", "latency_s")
-                },
-            }
-            print(
-                f"[{'com' if evidence else 'sem'} evidence {i}/{len(questions)}] {result}",
-                flush=True,
-            )
-            results.append(result | {"record": record, "gold_sql": q["SQL"]})
-    return results
-
-
-def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    summary = {}
-    for evidence in (True, False):
-        rows = [r for r in results if r["evidence"] == evidence]
-        outcomes = [r["outcome"] for r in rows]
-        summary["with_evidence" if evidence else "without_evidence"] = {
-            "ex": round(outcomes.count("correct") / len(rows), 4),
-            "outcomes": {o: outcomes.count(o) for o in sorted(set(outcomes))},
-            "cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
-            "mean_latency_s": round(sum(r["latency_s"] for r in rows) / len(rows), 2),
-        }
-    return summary
+            record = dict(agents[q["db_id"]].ask(q["question"], hint=hint, runs_dir=None))
+            row = {"suite": "bird", "model": model, "run": run, "question_id": q["question_id"]}
+            row |= {"group": q["difficulty"], "evidence": "with" if evidence else "without"}
+            row |= score_sql(record, gold[q["question_id"]]) | {"layer": ""} | usage(record)
+            print(f"[{row['evidence']} evidence {i}/{len(questions)}] {row}", flush=True)
+            rows.append(row)
+            details.append(row | {"record": record, "gold_sql": q["SQL"]})
+    return rows, details
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
     parser.add_argument("--model", default="haiku")
+    parser.add_argument("--evidence", choices=list(EVIDENCE), default="both")
+    parser.add_argument("--run", type=int, default=1, help="run number, for repeated runs")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
 
     questions = split_questions(args.split)
-    results = run(args.model, questions)
+    rows, details = run(args.model, args.run, questions, EVIDENCE[args.evidence])
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    name = f"bird_{args.split}_{args.model}_{args.evidence}_run{args.run}_{stamp}"
+    write_csv(RESULTS / f"{name}.csv", rows)
     # Questions, SQL and rows are BIRD data (CC BY-SA): the full details stay out of git.
     (DATA / "runs").mkdir(exist_ok=True)
-    details = DATA / "runs" / f"{stamp}-{args.model}.json"
-    details.write_text(json.dumps(results, ensure_ascii=False, indent=1, default=str) + "\n")
-    summary = {
-        "created_at": stamp,
-        "dataset_revision": REVISION,
-        "model": args.model,
-        "split": args.split,
-        **summarize(results),
-        "questions": [
-            {k: v for k, v in r.items() if k not in ("record", "gold_sql")} for r in results
-        ],
-    }
-    RESULTS.mkdir(exist_ok=True)
-    out = RESULTS / f"bird_{args.split}_{args.model}_{stamp}.json"
-    out.write_text(json.dumps(summary, indent=1) + "\n")
-    print(json.dumps({k: summary[k] for k in ("with_evidence", "without_evidence")}, indent=1))
-    print(f"Resumo: {out}\nDetalhes (fora do git): {details}")
+    (DATA / "runs" / f"{name}.json").write_text(
+        json.dumps(details, ensure_ascii=False, indent=1, default=str) + "\n"
+    )
+    print(f"Salvo: {RESULTS / name}.csv")
 
 
 if __name__ == "__main__":
