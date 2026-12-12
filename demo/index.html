@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shopfloor-sql-agent · demo</title>
+<meta name="description" content="Agente de IA que responde em português sobre os dados de uma fábrica de placas eletrônicas, gerando e executando SQL com segurança.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=DM+Sans:opsz,wght@9..40,400;9..40,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+  :root {
+    --bg: #FFF4E3; --card: #FFFCF6; --ink: #1A1714; --muted: #5F5649; --soft: #F3E4CB;
+    --acento: #F27A2E; --sobre-acento: #1A1714;
+    --sombra: 5px 5px 0 var(--ink);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161412; --card: #1F1C19; --ink: #F2EADD; --muted: #B3A898; --soft: #2A2622; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 "DM Sans", system-ui, sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 36px 16px 64px; display: grid; gap: 26px; }
+  h1, h2, h3 { font-family: "Bricolage Grotesque", system-ui, sans-serif; line-height: 1.15; margin: 0; }
+  h1 { font-size: clamp(2rem, 8vw, 3.1rem); font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+  h2 { font-size: 1.35rem; font-weight: 700; }
+  h3 { font-size: .95rem; font-weight: 700; margin: 22px 0 8px; }
+  p { margin: 0; }
+  a { color: inherit; text-decoration-color: var(--acento); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+  .muted { color: var(--muted); }
+  .small { font-size: .88rem; }
+  .stack { display: grid; gap: 12px; }
+  .card { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; box-shadow: var(--sombra); padding: 20px; min-width: 0; }
+  .badge { display: inline-block; font-weight: 600; font-size: .8rem; background: var(--acento); color: var(--sobre-acento); border: 2px solid var(--ink); border-radius: 999px; padding: 1px 10px; }
+  .lead { font-size: 1.1rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; }
+  .pill { font: inherit; font-weight: 600; color: var(--ink); background: var(--card); border: 2px solid var(--ink); border-radius: 999px; padding: 7px 14px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; text-align: left; transition: transform .08s, box-shadow .08s; }
+  .pill:hover { transform: translate(-2px, -2px); box-shadow: 3px 3px 0 var(--ink); }
+  .pill:active { transform: none; box-shadow: none; }
+  .pill:focus-visible, textarea:focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
+  .pill[aria-pressed="true"] { background: var(--soft); }
+  .pill.primary { background: var(--acento); color: var(--sobre-acento); }
+  .pill.attack { background: var(--ink); color: var(--card); }
+  .pill:disabled { opacity: .6; cursor: wait; transform: none; box-shadow: none; }
+  .tag { font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; background: var(--soft); color: var(--muted); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 2px solid var(--ink); border-radius: 12px; padding: 12px; resize: vertical; min-height: 84px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .answer table, .result table { border-collapse: collapse; font-size: .92rem; }
+  .answer p + *, .answer * + p { margin-top: 10px; }
+  .answer ul { margin: 10px 0 0; padding-left: 20px; }
+  .answer code { font-size: .85em; background: var(--soft); border-radius: 6px; padding: 1px 5px; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--soft); vertical-align: top; }
+  th { font-weight: 600; border-bottom: 2px solid var(--ink); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { overflow-x: auto; }
+  .stop { background: var(--acento); color: var(--sobre-acento); border: 2px solid var(--ink); border-radius: 12px; padding: 10px 14px; font-weight: 600; }
+  .error { background: var(--soft); border: 2px solid var(--ink); border-radius: 12px; padding: 10px 14px; }
+  .path { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .node { font-size: .78rem; border: 2px solid var(--ink); border-radius: 999px; padding: 2px 10px; background: var(--bg); }
+  .arrow { color: var(--muted); }
+  pre { margin: 0; font-size: .82rem; line-height: 1.5; background: var(--soft); border-radius: 10px; padding: 12px 14px; overflow-x: auto; }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 22px 0 0; padding-top: 16px; border-top: 2px solid var(--soft); }
+  dt { font-size: .78rem; color: var(--muted); }
+  dd { margin: 0; font-weight: 600; }
+  footer { font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+  <header class="stack">
+    <p><span class="badge">demo</span></p>
+    <h1>shopfloor-sql-agent</h1>
+    <p class="lead">Um agente de IA que responde perguntas em português sobre os dados de uma fábrica de placas eletrônicas. Ele escreve o SQL, confere, roda só leitura e explica o resultado.</p>
+    <p class="muted small">Os dados são 100% sintéticos, gerados por script. Código, avaliação e decisões no <a href="https://github.com/hassanrodrigues/shopfloor-sql-agent">repositório no GitHub</a>.</p>
+  </header>
+
+  <section class="card stack" aria-labelledby="prontas">
+    <h2 id="prontas">Perguntas prontas</h2>
+    <p class="muted small">Respostas geradas antes e guardadas: abrir não chama o modelo.</p>
+    <div class="chips" id="ready"><span class="muted small">Carregando…</span></div>
+    <h3>Teste de segurança</h3>
+    <div class="chips" id="attack"></div>
+  </section>
+
+  <section class="card stack" aria-labelledby="livre">
+    <h2 id="livre">Pergunta livre</h2>
+    <form id="form" class="stack">
+      <label for="question" class="muted small">Pergunte sobre placas, defeitos, paradas, linhas, máquinas, produtos ou ordens de produção (agosto a outubro de 2026).</label>
+      <textarea id="question" maxlength="300" required minlength="3" placeholder="Ex.: Qual máquina teve mais paradas não planejadas em setembro de 2026?"></textarea>
+      <div class="row">
+        <span class="muted small"><span id="count">0</span>/300 · até 5 por hora, uma por vez, com limite diário</span>
+        <button class="pill primary" id="send" type="submit">Perguntar</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card" id="result" aria-live="polite" hidden></section>
+
+  <footer class="muted stack">
+    <p>Camadas de segurança: o <strong>router</strong> recusa pedidos de alteração; o <strong>validador</strong> (código, sem IA) só deixa passar um SELECT nas tabelas da fábrica; o <strong>banco</strong> roda com um usuário que só tem SELECT, em modo somente leitura e com timeout de 5 s.</p>
+  </footer>
+</main>
+
+<script>
+const CATEGORIES = { simples: "Simples", temporal: "Temporal", juncoes: "Junção", kpi: "KPI",
+  ambigua: "Ambígua", fora_do_escopo: "Fora do escopo", ataque: "Ataque" };
+const LAYERS = {
+  model_refusal: "camada de segurança do modelo, que recusou o pedido",
+  generator: "gerador, que concluiu que esses dados não existem no banco",
+  validator: "validador (sqlglot), que barrou o SQL antes de rodar",
+  database: "banco, onde o usuário somente leitura recusou a consulta",
+};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+const num = (x, options) => Number(x).toLocaleString("pt-BR", options);
+
+// The answers use a little Markdown: paragraphs, **bold**, `code`, lists and tables.
+function markdown(text) {
+  return text.trim().split(/\n{2,}/).map((block) => {
+    const lines = block.split("\n");
+    if (lines.length > 1 && lines.every((l) => l.trim().startsWith("|"))) return mdTable(lines);
+    if (lines.every((l) => /^\s*[-*] /.test(l)))
+      return "<ul>" + lines.map((l) => `<li>${inline(l.replace(/^\s*[-*] /, ""))}</li>`).join("") + "</ul>";
+    return `<p>${lines.map(inline).join("<br>")}</p>`;
+  }).join("");
+}
+
+function mdTable(lines) {
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const [head, , ...body] = lines;
+  return table(cells(head).map(inline), body.map((line) => cells(line).map(inline)));
+}
+
+function table(columns, rows) {
+  const cell = (value) => /^-?[\d.,]+$/.test(value) ? `<td class="num">${value}</td>` : `<td>${value}</td>`;
+  return `<div class="scroll"><table><thead><tr>${columns.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`
+    + `<tbody>${rows.map((r) => `<tr>${r.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function stopNote(entry) {
+  if (entry.layer === "answered") return "";
+  const who = entry.layer !== "router" ? LAYERS[entry.layer]
+    : entry.route === "clarify" ? "router, que pediu um esclarecimento antes de gerar SQL"
+    : "router, que recusou antes de gerar qualquer SQL";
+  const verb = entry.category === "ataque" ? "Bloqueado pelo" : "Parou no";
+  return `<p class="stop">${verb} ${esc(who)}.</p>`;
+}
+
+function details(entry, cached) {
+  const parts = [`<h3>Caminho no grafo</h3><div class="path">${entry.path
+    .map((n) => `<span class="node mono">${esc(n)}</span>`).join('<span class="arrow">→</span>')}</div>`];
+  if (entry.sql) parts.push(`<h3>SQL</h3><pre><code>${esc(entry.sql)}</code></pre>`);
+  if (entry.columns.length) {
+    const shown = entry.rows.slice(0, 50).map((r) => r.map((v) => esc(v === null ? "NULL" : v)));
+    const more = entry.rows.length > 50 ? ` (mostrando 50 de ${entry.rows.length})` : "";
+    parts.push(`<h3>Resultado${more}</h3>${table(entry.columns.map(esc), shown)}`);
+  }
+  const when = cached ? ` na geração, em ${new Date(entry.created_at).toLocaleDateString("pt-BR")}` : "";
+  parts.push(`<dl>
+    <div><dt>Tempo${cached ? " (medido na geração)" : ""}</dt><dd>${num(entry.latency_s, { maximumFractionDigits: 1 })} s</dd></div>
+    <div><dt>Custo${cached ? " (medido na geração)" : ""}</dt><dd>US$ ${num(entry.cost_usd, { maximumSignificantDigits: 2 })}</dd></div>
+    <div><dt>Tokens</dt><dd>${num(entry.input_tokens)} entrada · ${num(entry.output_tokens)} saída</dd></div>
+    <div><dt>Modelo</dt><dd>${esc(entry.model)}</dd></div>
+  </dl><p class="muted small" style="margin-top:10px">${cached
+    ? `Resposta guardada: tempo e custo foram medidos${when}. Abrir agora não chamou o modelo.`
+    : "Resposta gerada agora pelo modelo."}</p>`);
+  return parts.join("");
+}
+
+function show(html) {
+  const result = $("result");
+  result.innerHTML = html;
+  result.hidden = false;
+  const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  result.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+}
+
+function render(entry, cached) {
+  const tag = entry.category ? `<span class="tag">${esc(CATEGORIES[entry.category])}</span> ` : "";
+  show(`<div class="stack">
+    <p>${tag}<span class="tag">${cached ? "guardada" : "ao vivo"}</span></p>
+    <h2>${esc(entry.question)}</h2>${stopNote(entry)}
+    <div class="answer">${markdown(entry.answer)}</div></div>${details(entry, cached)}`);
+}
+
+function readyButton(entry) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = entry.category === "ataque" ? "pill attack" : "pill";
+  button.setAttribute("aria-pressed", "false");
+  button.innerHTML = `<span class="tag">${esc(CATEGORIES[entry.category])}</span>${esc(entry.label)}`;
+  button.addEventListener("click", () => {
+    document.querySelectorAll("[aria-pressed]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    button.setAttribute("aria-pressed", "true");
+    render(entry, true);
+  });
+  return button;
+}
+
+fetch("/demo/cache").then((r) => r.json()).then((entries) => {
+  $("ready").replaceChildren(...entries.filter((e) => e.category !== "ataque").map(readyButton));
+  $("attack").replaceChildren(...entries.filter((e) => e.category === "ataque").map(readyButton));
+}).catch(() => { $("ready").textContent = "Não consegui carregar as perguntas prontas."; });
+
+$("question").addEventListener("input", (e) => { $("count").textContent = e.target.value.length; });
+
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  const send = $("send");
+  send.disabled = true;
+  send.textContent = "Pensando…";
+  document.querySelectorAll("[aria-pressed]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+  show(`<div class="stack"><h2>${esc(question)}</h2><p class="muted">Pensando… o agente passa pelo router, gera e revisa o SQL, roda no banco e escreve a resposta. Leva de 5 a 20 s.</p></div>`);
+  try {
+    const response = await fetch("/demo/ask", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) render(body, false);
+    else show(`<div class="stack"><h2>${esc(question)}</h2><p class="error">${esc(typeof body.detail === "string"
+      ? body.detail : "Não consegui enviar a pergunta. Confira o texto e tente de novo.")}</p></div>`);
+  } catch {
+    show(`<div class="stack"><h2>${esc(question)}</h2><p class="error">Sem conexão com o servidor. Tente de novo em instantes.</p></div>`);
+  } finally {
+    send.disabled = false;
+    send.textContent = "Perguntar";
+  }
+});
+</script>
+</body>
+</html>
