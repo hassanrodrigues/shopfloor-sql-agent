@@ -19,6 +19,9 @@ dumps/
 # BIRD data (CC BY-SA 4.0, downloaded locally, never committed)
 evals/bird/data/
 
+# Run records written by the agent (JSON per question)
+runs/
+
 # Local caches (Qdrant index, embedding models)
 .cache/
 
