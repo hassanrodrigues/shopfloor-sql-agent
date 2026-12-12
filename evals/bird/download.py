@@ -1,18 +1,23 @@
 """Download BIRD Mini-Dev (PostgreSQL) and load it into the `bird` database, readable by agent_ro.
 
-Questions from Hugging Face at a pinned revision, databases from the zip the BIRD repository points
-to. Everything stays in evals/bird/data/, out of git (CC BY-SA 4.0). python -m evals.bird.download
+Questions from Hugging Face at a pinned revision; databases and column descriptions from the zip the
+BIRD repository points to. All stays in evals/bird/data/, out of git (CC BY-SA 4.0).
+Run: python -m evals.bird.download
 """
 
+import csv
 import hashlib
+import io
 import json
+import os
 import subprocess
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import psycopg
 from dotenv import load_dotenv
+from psycopg import sql
 
 from agent import db
 
@@ -47,6 +52,8 @@ GRANTS = """
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO agent_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_ro;
+SET client_min_messages = error;  -- ANALYZE warns about the shared catalogs it may not touch
+ANALYZE;  -- fresh tables have no statistics: without them some gold queries pass 5 s
 """
 
 
@@ -83,8 +90,56 @@ def database_exists() -> bool:
     return found.stdout.strip() == "1"
 
 
+def read_csv(archive: zipfile.ZipFile, name: str) -> list[dict[str, str]]:
+    raw = archive.read(name)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")  # 4 of the 75 description files
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def column_comment(row: dict[str, str]) -> str:
+    """BIRD's long name, description and value notes, skipping repeats of the column name."""
+    original = (row.get("original_column_name") or "").strip().lower()
+    parts = [(row.get(key) or "").strip() for key in ("column_name", "column_description")]
+    notes = [p for p in dict.fromkeys(parts) if p and p.lower() != original]
+    values = (row.get("value_description") or "").strip()
+    return "; ".join(notes + ([f"Values: {values}"] if values else []))
+
+
+def add_descriptions(zip_path: Path, database: str) -> int:
+    """Store database_description/<table>.csv as COMMENT ON COLUMN: the agent's index reads them."""
+    query = "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = %s"
+    with (
+        psycopg.connect(
+            host=os.getenv("POSTGRES_HOST", "localhost"),
+            port=os.getenv("POSTGRES_PORT", "5432"),
+            dbname=database,
+            user="factory_admin",
+            password=os.environ["FACTORY_ADMIN_PASSWORD"],
+        ) as conn,
+        zipfile.ZipFile(zip_path) as archive,
+    ):
+        columns = {(t, c.lower()): c for t, c in conn.execute(query, ["public"])}
+        comments = 0
+        for name in archive.namelist():
+            path = PurePosixPath(name)
+            if path.parent.name != "database_description" or path.suffix != ".csv":
+                continue
+            for row in read_csv(archive, name):
+                key = (path.stem.lower(), (row.get("original_column_name") or "").strip().lower())
+                if key in columns and (comment := column_comment(row)):
+                    target = sql.Identifier(key[0], columns[key])  # table.column
+                    conn.execute(
+                        sql.SQL("COMMENT ON COLUMN {} IS {}").format(target, sql.Literal(comment))
+                    )
+                    comments += 1
+    return comments
+
+
 def load(zip_path: Path) -> None:
-    """Create the database as the superuser, then load the dump and grant SELECT as factory_admin."""
+    """Create the database as the superuser; load the dump and grant SELECT as factory_admin."""
     subprocess.run(psql("postgres", "postgres"), input=CREATE, text=True, check=True)
     print("Carregando o dump...", flush=True)
     with (
@@ -101,6 +156,7 @@ def load(zip_path: Path) -> None:
                 loader.stdin.write(line)
     if loader.returncode != 0:
         raise SystemExit("Falha ao carregar o dump")
+    print(f"Descrições de coluna gravadas: {add_descriptions(zip_path, 'bird_loading')}")
     subprocess.run(psql("factory_admin", "bird_loading"), input=GRANTS, text=True, check=True)
     rename = "ALTER DATABASE bird_loading RENAME TO bird"
     subprocess.run([*psql("postgres", "postgres"), "-c", rename], check=True)
