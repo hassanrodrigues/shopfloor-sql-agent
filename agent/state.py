@@ -17,6 +17,7 @@ class State(TypedDict, total=False):
     route: str  # router decision: sql, clarify or out_of_scope
     context: str  # tables, columns and glossary entries retrieved for the question
     sql: str  # latest SQL; after validate_sql, the safe version that runs
+    no_data: str  # the generator's reason when the data to answer does not exist
     feedback: str  # why the last SQL went back to the generator (reviewer, validator, database)
     reviewer_approved: bool
     review_rejections: int

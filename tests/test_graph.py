@@ -58,7 +58,8 @@ class FakeLLM(LLM):
         self, node: str, messages: list[BaseMessage], tools: list[dict[str, Any]] | None = None
     ) -> tuple[AIMessage, LLMCall]:
         if node == "generate_sql":
-            return AIMessage(f"```sql\n{self.sql}\n```"), CALL
+            no_data = self.sql.startswith("SEM_DADOS")
+            return AIMessage(self.sql if no_data else f"```sql\n{self.sql}\n```"), CALL
         return AIMessage("Foram 42 placas."), CALL
 
 
@@ -137,3 +138,10 @@ def test_unsafe_sql_never_reaches_the_database(executed: list[str]) -> None:
     assert state["path"].count("validate_sql") == 3
     assert executed == []
     assert state["error"].startswith("Validador")
+
+
+def test_generator_can_conclude_there_is_no_data(executed: list[str]) -> None:
+    state = run(FakeLLM(sql="SEM_DADOS: o banco não registra consumo de energia."))
+    assert state["path"] == ["router", "retrieve_context", "generate_sql", "answer"]
+    assert "consumo de energia" in state["answer"]
+    assert executed == []

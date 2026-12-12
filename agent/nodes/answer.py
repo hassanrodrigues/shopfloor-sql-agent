@@ -1,6 +1,6 @@
 """Node 7, answer: replies in Portuguese using only the returned rows, and shows the SQL used.
 
-Failures get a fixed message without the model; empty results still go to the model, so a
+Failures and "no data" get a fixed message without the model; empty results still go to the model, so a
 relative period ("ontem") is spelled out even when nothing was found.
 """
 
@@ -16,6 +16,9 @@ MAX_ROWS_IN_PROMPT = 100
 
 
 def answer(state: State, runtime: Runtime[Context]) -> State:
+    if state.get("no_data"):
+        text = f"Não encontrei no banco os dados para responder: {state['no_data']}"
+        return {"answer": text, "path": ["answer"]}
     if not state.get("sql_ok"):
         error = state.get("feedback", "erro desconhecido")
         text = f"Não consegui montar uma consulta válida para essa pergunta. Último erro: {error}"

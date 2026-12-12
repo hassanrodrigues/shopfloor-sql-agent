@@ -1,6 +1,7 @@
 """Node 3, generate_sql: the model writes the SQL, calling describe_table / sample_values if needed.
 
-On a retry it also sees the previous SQL and why it was sent back.
+On a retry it also sees the previous SQL and why it was sent back. If the data does not exist,
+it answers "SEM_DADOS: <reason>" instead of a query, and the graph goes straight to answer.
 """
 
 import re
@@ -15,6 +16,7 @@ from agent.tools import TOOLS, run_tool
 
 MAX_TOOL_ROUNDS = 3
 SQL_BLOCK = re.compile(r"```sql\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+NO_DATA = re.compile(r"SEM_DADOS:\s*(.+)", re.DOTALL)
 
 
 def generate_sql(state: State, runtime: Runtime[Context]) -> State:
@@ -35,7 +37,11 @@ def generate_sql(state: State, runtime: Runtime[Context]) -> State:
         for tool_call in message.tool_calls:
             result = run_tool(context.index, context.database, tool_call["name"], tool_call["args"])
             messages.append(ToolMessage(result, tool_call_id=tool_call["id"]))
-    return {"sql": extract_sql(message.text), "path": ["generate_sql"], "llm_calls": calls}
+    update: State = {"sql": extract_sql(message.text), "path": ["generate_sql"], "llm_calls": calls}
+    no_data = NO_DATA.search(message.text)
+    if no_data and not update["sql"]:
+        update["no_data"] = no_data.group(1).strip()
+    return update
 
 
 def request_text(state: State) -> str:

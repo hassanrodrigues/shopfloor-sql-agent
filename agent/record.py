@@ -31,6 +31,7 @@ class RunRecord(TypedDict):
     rows: list[list[Any]]  # rows returned (at most 500), as JSON values
     answer: str  # the reply shown to the user, ending with the SQL used
     error: str | None  # last error when no SQL could run
+    no_data: str | None  # why the generator concluded the data to answer does not exist
     llm_calls: list[LLMCall]  # every model call: node, input/output tokens, latency in seconds
     input_tokens: int  # sum of input tokens over llm_calls
     output_tokens: int  # sum of output tokens over llm_calls
@@ -59,6 +60,7 @@ def build_record(
         "rows": state.get("rows", []) if ran else [],
         "answer": state.get("answer", ""),
         "error": state.get("error"),
+        "no_data": state.get("no_data"),
         "llm_calls": calls,
         "input_tokens": sum(call["input_tokens"] for call in calls),
         "output_tokens": sum(call["output_tokens"] for call in calls),

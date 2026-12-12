@@ -9,6 +9,12 @@ from agent.state import Context, State
 
 
 def retrieve_context(state: State, runtime: Runtime[Context]) -> State:
+    index = runtime.context.index
     query = f"{state['question']} {state.get('hint', '')}".strip()  # a hint often names columns
-    docs = runtime.context.index.search(query)
-    return {"context": "\n\n".join(doc.text for doc in docs), "path": ["retrieve_context"]}
+    docs = index.search(query)
+    context = "\n\n".join(doc.text for doc in docs)
+    # Only names for the rest: enough to call describe_table before concluding there is no data.
+    others = sorted(set(index.tables) - {d.name for d in docs if d.kind == "table"})
+    if others:
+        context += f"\n\nOutras tabelas do banco (veja com describe_table): {', '.join(others)}"
+    return {"context": context, "path": ["retrieve_context"]}

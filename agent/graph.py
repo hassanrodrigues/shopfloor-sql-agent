@@ -1,6 +1,7 @@
 """Builds the LangGraph: the seven nodes, the edges between them and the retry limits.
 
 router → retrieve_context → generate_sql → review_sql → validate_sql → execute_sql → answer
+(generate_sql goes straight to answer when it concludes the data does not exist)
 """
 
 from typing import Any
@@ -25,6 +26,8 @@ def after_router(state: State) -> str:
 
 
 def after_generate(state: State) -> str:
+    if state.get("no_data"):
+        return "answer"
     # once the reviewer has used up its rejections, later SQL skips the review
     return "validate_sql" if state.get("review_rejections", 0) > MAX_REJECTIONS else "review_sql"
 
@@ -56,7 +59,9 @@ def build_graph() -> CompiledStateGraph[State, Context, Any, Any]:
     graph.add_edge(START, "router")
     graph.add_conditional_edges("router", after_router, ["retrieve_context", END])
     graph.add_edge("retrieve_context", "generate_sql")
-    graph.add_conditional_edges("generate_sql", after_generate, ["review_sql", "validate_sql"])
+    graph.add_conditional_edges(
+        "generate_sql", after_generate, ["review_sql", "validate_sql", "answer"]
+    )
     graph.add_conditional_edges("review_sql", after_review, ["validate_sql", "generate_sql"])
     graph.add_conditional_edges(
         "validate_sql", after_validate, ["execute_sql", "generate_sql", "answer"]
