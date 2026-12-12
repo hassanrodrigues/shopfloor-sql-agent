@@ -55,6 +55,8 @@ def load_embedder() -> TextEmbedding:
     """From the local cache when it is there (no network at startup), otherwise download once.
 
     The ONNX memory arena is off: it saves ~40 MB and the index is tiny anyway.
+    Deploy: download the model while building the Docker image, not when the server starts,
+    because Hugging Face rate-limits the model listing (HTTP 429).
     """
     options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "enable_cpu_mem_arena": False}
     try:
