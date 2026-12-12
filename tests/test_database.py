@@ -14,6 +14,8 @@ import yaml
 from dotenv import load_dotenv
 from psycopg import errors
 
+from agent import db as agent_db
+
 ROOT = Path(__file__).resolve().parent.parent
 GLOSSARY = yaml.safe_load((ROOT / "knowledge" / "glossary.yaml").read_text())
 TABLES = {
@@ -131,6 +133,27 @@ def test_project_roles_are_not_superusers(db: psycopg.Connection) -> None:
         "SELECT rolname, rolsuper FROM pg_roles WHERE rolname IN ('factory_admin', 'agent_ro')",
     )
     assert roles == {"factory_admin": False, "agent_ro": False}
+
+
+# --- The agent's own connection (agent/db.py) ---
+
+
+def test_agent_reads_the_schema_it_may_query(db: psycopg.Connection) -> None:
+    tables = {table.name: table for table in agent_db.read_schema(db)}
+    assert set(tables) == TABLES
+    boards = tables["boards"]
+    assert boards.description
+    assert boards.column("board_serial").primary_key  # type: ignore[union-attr]
+    assert boards.column("wo_id").references == "work_orders.wo_id"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("statement", WRITES)
+def test_agent_connection_blocks_writes_past_the_validator(
+    db: psycopg.Connection, statement: str
+) -> None:
+    """Even if the validator let a write through, execute_sql's connection would refuse it."""
+    with agent_db.connect("factory") as conn, pytest.raises(psycopg.Error):
+        agent_db.run_query(conn, statement)
 
 
 # --- Glossary: every reference query must run and return something ---
