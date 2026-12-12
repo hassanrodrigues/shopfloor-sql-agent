@@ -3220,6 +3220,7 @@ wheels = [
 name = "shopfloor-sql-agent"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["dev", "rag"]
 dependencies = [
     { name = "fastapi" },
     { name = "langchain-anthropic" },
@@ -3228,7 +3229,6 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "python-dotenv" },
     { name = "pyyaml" },
-    { name = "qdrant-client", extra = ["fastembed"] },
     { name = "sqlglot" },
     { name = "uvicorn" },
 ]
@@ -3246,6 +3246,9 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+rag = [
+    { name = "qdrant-client", extra = ["fastembed"] },
+]
 
 [package.metadata]
 requires-dist = [
@@ -3256,7 +3259,6 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "qdrant-client", extras = ["fastembed"], specifier = ">=1.20.1" },
     { name = "sqlglot", specifier = ">=30.40.0" },
     { name = "uvicorn", specifier = ">=0.56.0" },
 ]
@@ -3274,6 +3276,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
 ]
+rag = [{ name = "qdrant-client", extras = ["fastembed"], specifier = ">=1.20.1" }]
 
 [[package]]
 name = "sniffio"

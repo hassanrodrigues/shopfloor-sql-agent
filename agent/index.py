@@ -2,19 +2,22 @@
 
 CONTEXT_MODE picks how: full sends everything (small schemas, like the factory); rag searches an
 in-memory Qdrant with fastembed (ONNX, no torch), for large schemas like BIRD; bm25 searches words.
+fastembed and qdrant-client (the optional "rag" dependency group) are imported only by rag and bm25.
 """
 
 import functools
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
-from fastembed import SparseTextEmbedding, TextEmbedding
-from qdrant_client import QdrantClient, models
 
 from agent import db
+
+if TYPE_CHECKING:
+    from fastembed import SparseTextEmbedding, TextEmbedding
+    from qdrant_client import models
 
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "fastembed"
@@ -58,13 +61,15 @@ def term_doc(term: dict[str, Any]) -> Doc:
 
 
 @functools.cache  # one model per process, shared by every index (the BIRD eval builds 11)
-def load_embedder() -> TextEmbedding:
+def load_embedder() -> "TextEmbedding":
     """From the local cache when it is there (no network at startup), otherwise download once.
 
     The ONNX memory arena is off: it saves ~40 MB and the index is tiny anyway.
     Deploy with rag: download the model while building the Docker image, not at server start,
     because Hugging Face rate-limits the model listing (HTTP 429).
     """
+    from fastembed import TextEmbedding
+
     options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "enable_cpu_mem_arena": False}
     try:
         return TextEmbedding(EMBEDDING_MODEL, local_files_only=True, **options)
@@ -73,8 +78,10 @@ def load_embedder() -> TextEmbedding:
 
 
 @functools.cache
-def load_bm25() -> SparseTextEmbedding:
+def load_bm25() -> "SparseTextEmbedding":
     """BM25 with Portuguese stemming and stopwords: no neural model, only word lists."""
+    from fastembed import SparseTextEmbedding
+
     options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "language": "portuguese"}
     try:
         return SparseTextEmbedding("Qdrant/bm25", local_files_only=True, **options)
@@ -93,7 +100,9 @@ def read_tables(database: str) -> list[db.Table]:
     return tables
 
 
-def sparse(vector: Any) -> models.SparseVector:
+def sparse(vector: Any) -> "models.SparseVector":
+    from qdrant_client import models
+
     return models.SparseVector(indices=vector.indices.tolist(), values=vector.values.tolist())
 
 
@@ -111,6 +120,8 @@ class SchemaIndex:
         self.mode = mode
         if mode == "full":
             return  # nothing to index: search returns every document
+        from qdrant_client import QdrantClient, models
+
         self.client = QdrantClient(":memory:")
         texts = [d.search_text for d in self.docs]
         vectors: list[Any]
@@ -145,6 +156,8 @@ class SchemaIndex:
     def search(self, question: str, tables: int = 4, terms: int = 3) -> list[Doc]:
         if self.mode == "full":
             return list(self.docs)
+        from qdrant_client import models
+
         using = "bm25" if self.mode == "bm25" else None
         query: Any
         if using:
