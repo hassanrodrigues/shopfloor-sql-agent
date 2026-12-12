@@ -46,6 +46,31 @@ every model call, its tokens and its cost. In this run the reviewer sent the fir
 once before approving it. The same agent is also served as an API (`POST /ask`, optional
 `X-API-Key`).
 
+## Demo
+
+`docker compose up` builds one image and starts Postgres, a seed job that loads the synthetic data
+on the first start, and the demo at http://127.0.0.1:8000. The demo is a page in Portuguese with
+ready questions (one per category plus a second KPI), an attack, and an optional free question.
+For each answer it shows the path through the graph, the SQL, the result table, the answer, the
+time and the cost, and for a question that did not run, the layer that stopped it.
+
+- **Ready questions** come from `demo/cache.json`, written by `demo/build_cache.py` with the demo's
+  settings (Haiku, `CONTEXT_MODE=full`). The script keeps an answer only if the evaluation scores
+  it right. Opening one calls no model; its time and cost are labeled as measured at generation.
+- **The free question** (`POST /demo/ask`) is limited to 300 characters, one question at a time on
+  the server, 5 per IP per hour, and a daily token cap (`DAILY_TOKEN_BUDGET`). The budget is
+  checked before each question and its tokens are added after, so the last question of a day can
+  go over it. A reached limit gets a message in Portuguese, not an error. The counters live in a
+  `demo` schema written by a `demo_app` role; `agent_ro` can neither read nor write it. IPs are
+  deleted after a day.
+- **`POST /ask`** still requires `X-API-Key` and is not used by the page; compose does not start
+  without `API_KEY`.
+- **Client IP.** The limits use the connection's IP, unless `CLIENT_IP_HEADER` names a header set
+  by a proxy (`CF-Connecting-IP` behind Cloudflare). Any client can send that header, so it is
+  only safe if the server accepts traffic from that proxy alone; that belongs to the deploy.
+- **Memory.** The image leaves out the optional `rag` dependency group (fastembed, qdrant-client).
+  It is 364 MB, and the app container uses about 140 MB of memory.
+
 ## Architecture
 
 ```mermaid
@@ -73,6 +98,7 @@ flowchart TD
 | `knowledge/glossary.yaml` | business rules and KPI formulas (FPY, OEE, MTBF, production day, duplicates) |
 | `config/models.yaml` | models, effort and prices per million tokens (checked 2026-12-12) |
 | `evals/` | factory questions, BIRD scripts, scoring, report and the analysis notebook |
+| `demo/` | demo page, cached answers, free-question routes and their usage limits |
 
 ## Design decisions and trade-offs
 
@@ -212,17 +238,18 @@ Memory is the API's resident memory right after startup, measured with `scripts/
 - **No temperature 0** on Claude 5.5 models: runs vary by 1.5 to 3 points, hence the repeated runs.
 - **The local model** (Ollama, `qwen3:8b`) is configured but not yet benchmarked.
 
-Next steps: an API Docker image published to GHCR (downloading the embedding model at build time
-for `rag`, since Hugging Face rate-limits model listings), a public demo with ready questions,
-tracing with Langfuse, evaluations in CI to block regressions, and deployment to a small VPS.
+Next steps: deploying the demo to a small VPS behind Cloudflare, with the image published to
+GHCR and the server accepting traffic only from Cloudflare (an image with `rag` would download the
+embedding model at build time, since Hugging Face rate-limits model listings), tracing with
+Langfuse, and evaluations in CI to block regressions.
 
 ## How to run
 
 Requirements: Docker, [uv](https://docs.astral.sh/uv/) and an Anthropic API key.
 
 ```bash
-cp .env.example .env          # fill in the passwords and ANTHROPIC_API_KEY
-docker compose up -d          # Postgres 16, listening only on 127.0.0.1
+cp .env.example .env          # fill in the passwords, ANTHROPIC_API_KEY and API_KEY
+docker compose up -d db       # Postgres 16 only, listening only on 127.0.0.1
 uv sync
 uv run python data/generate.py   # creates the tables and loads the synthetic data
 
@@ -230,6 +257,10 @@ uv run ask "Quantas placas foram produzidas ontem na linha 1?"
 uv run serve                  # API on 127.0.0.1:8000; set API_KEY to require X-API-Key
 uv run pytest                 # tests (the database ones need Postgres)
 ```
+
+The demo, with everything in Docker: `docker compose up --build`, then http://127.0.0.1:8000.
+To regenerate its ready answers (calls the model, about US$ 0.02):
+`uv run python -m demo.build_cache`.
 
 Evaluations call the model API and are not run in CI:
 
