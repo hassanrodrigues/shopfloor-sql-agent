@@ -70,6 +70,6 @@ max-args = 5
 max-statements = 40
 
 [tool.mypy]
-files = ["agent", "data", "evals", "scripts", "tests"]
+files = ["agent", "data", "demo", "evals", "scripts", "tests"]
 mypy_path = "data"
 strict = true
