@@ -29,6 +29,12 @@ def test_factory_rule_rounds_to_two_places_and_ranking_keeps_order() -> None:
     assert not same_result([["L2"], ["L1"]], [["L1"], ["L2"]], ordered=True)
 
 
+def test_factory_rule_reads_midnight_timestamps_as_dates() -> None:
+    assert same_result([["2026-09-28T00:00:00", 93.6]], [["2026-09-28", 93.6]], decimals=2)
+    assert not same_result([["2026-09-28T06:00:00"]], [["2026-09-28"]], decimals=2)
+    assert not same_result([["2026-09-28T00:00:00"]], [["2026-09-28"]])  # strict BIRD rule
+
+
 def test_contained_result_allows_extra_columns_only() -> None:
     assert contains_result([[1204, 8, 0.66]], [[0.66]])
     assert contains_result([["L1", 3, 91.0], ["L2", 4, 93.5]], [[93.5, "L2"], [91.0, "L1"]])
