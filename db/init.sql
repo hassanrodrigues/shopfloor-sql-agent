@@ -81,6 +81,27 @@ CREATE INDEX ON defects (board_serial);
 CREATE INDEX ON defects (machine_id, detected_ts);
 CREATE INDEX ON downtime_events (machine_id, start_ts);
 
+-- Descriptions in Portuguese: the agent's RAG index reads them to find the right tables.
+COMMENT ON TABLE lines IS 'Linhas de montagem SMT da fábrica.';
+COMMENT ON TABLE machines IS 'Máquinas de cada linha: impressora de pasta, SPI, pick-and-place, forno de refusão e AOI.';
+COMMENT ON TABLE products IS 'Modelos de placa eletrônica produzidos, com segmento, componentes por placa e tempo de ciclo ideal.';
+COMMENT ON TABLE work_orders IS 'Ordens de produção: qual produto, em qual linha, quantidade planejada, início e fim.';
+COMMENT ON TABLE boards IS 'Placas produzidas, uma linha por placa: horário, turno, se passou de primeira e o status final.';
+COMMENT ON TABLE defects IS 'Defeitos apontados pelo SPI ou pela AOI em cada placa, confirmados ou falso alarme.';
+COMMENT ON TABLE downtime_events IS 'Paradas de máquina: início, fim, motivo, se foi planejada e anotações do operador.';
+COMMENT ON TABLE downtime_reasons IS 'Catálogo de motivos de parada, com descrição em português e categoria.';
+COMMENT ON COLUMN machines.machine_id IS 'Código da máquina; cada linha usa um padrão diferente, então filtre a linha por line_id.';
+COMMENT ON COLUMN products.ideal_cycle_time_s IS 'Tempo de ciclo ideal por placa, em segundos.';
+COMMENT ON COLUMN boards.shift IS 'Turno: A (06-14h), B (14-22h), C (22-06h, atravessa a meia-noite).';
+COMMENT ON COLUMN boards.first_pass IS 'Verdadeiro se a placa não teve nenhum defeito confirmado (base do FPY).';
+COMMENT ON COLUMN boards.final_status IS 'ok, reworked (retrabalhada) ou scrapped (refugada).';
+COMMENT ON COLUMN defects.machine_id IS 'Estação que detectou o defeito (SPI ou AOI).';
+COMMENT ON COLUMN defects.component_ref IS 'Referência do componente na placa, como R12 ou C5.';
+COMMENT ON COLUMN defects.confirmed IS 'Falso = falso alarme: o operador não confirmou o defeito.';
+COMMENT ON COLUMN downtime_events.end_ts IS 'Fim da parada; nulo quando a parada está em aberto.';
+COMMENT ON COLUMN downtime_events.reason_code IS 'Código digitado no MES, com variações de escrita; normalize antes de juntar com downtime_reasons.';
+COMMENT ON COLUMN downtime_events.planned IS 'Verdadeiro para paradas planejadas (setup, preventiva).';
+
 -- Read-only role for the agent. Its password is set by data/generate.py from AGENT_RO_PASSWORD.
 -- The privileges (SELECT only) are the real guarantee; read-only default and timeout are extra layers.
 DO $$
