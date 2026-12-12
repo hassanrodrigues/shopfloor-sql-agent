@@ -12,6 +12,8 @@ termos:
       Três turnos: A (06:00-14:00), B (14:00-22:00) e C (22:00-06:00, atravessa a meia-noite).
       O dia de produção começa às 06:00, então uma placa do turno C feita às 02:00 de 05/10
       pertence ao dia de produção 04/10. Perguntas por dia (ontem, dia X) usam o dia de produção.
+      Semanas e meses seguem o calendário: outubro de 2026 vai de 01/10 00:00 até 01/11 00:00
+      pelo horário do registro (produced_ts, detected_ts, start_ts), como nos exemplos abaixo.
     sql: |
       SELECT (produced_ts - interval '6 hours')::date AS dia_producao, shift, count(*) AS placas
       FROM boards
@@ -38,8 +40,7 @@ termos:
       'FEEDER-JAM', espaço no fim). Normalize antes de juntar com downtime_reasons.
     sql: |
       SELECT r.description_pt, r.category, count(*) AS paradas
-      FROM (SELECT DISTINCT machine_id, start_ts, end_ts, reason_code, planned
-            FROM downtime_events) e
+      FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e
       JOIN downtime_reasons r
         ON r.reason_code = upper(replace(replace(trim(e.reason_code), ' ', '_'), '-', '_'))
       GROUP BY r.description_pt, r.category
@@ -48,15 +49,21 @@ termos:
   - termo: registros duplicados
     sinonimos: [duplicata, duplicado, leitura dupla]
     definicao: >
-      defects e downtime_events têm algumas linhas repetidas (leitura dupla da AOI, apontamento
-      duplicado no MES): o id muda e o resto é igual. Ao contar defeitos ou paradas, remova as
-      duplicatas com SELECT DISTINCT em todas as colunas menos o id. boards não tem duplicatas
-      (board_serial é a chave primária), então FPY, rendimento final e refugo não precisam disso.
+      defects e downtime_events têm cópias exatas (leitura dupla da AOI, apontamento duplicado
+      no MES): o id muda e o resto é igual. Remova sempre com a mesma chave por tabela, usando
+      SELECT DISTINCT ON (chave) *: downtime_events por (machine_id, start_ts) e defects por
+      (board_serial, machine_id, defect_type, detected_ts). A chave de paradas não usa o
+      reason_code, que tem variações de digitação. boards não tem duplicatas (board_serial é a
+      chave primária), então FPY, rendimento final e refugo não precisam disso.
     sql: |
-      SELECT count(*) AS defeitos_unicos
-      FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref,
-                            detected_ts, confirmed
-            FROM defects) d;
+      SELECT
+        (SELECT count(*)
+         FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e)
+          AS paradas_unicas,
+        (SELECT count(*)
+         FROM (SELECT DISTINCT ON (board_serial, machine_id, defect_type, detected_ts) *
+               FROM defects) d)
+          AS defeitos_unicos;
 
   - termo: parada em aberto
     sinonimos: [parada aberta, parada sem fim, end_ts nulo]
@@ -65,7 +72,7 @@ termos:
       cálculo de duração (disponibilidade, MTBF, MTTR, OEE).
     sql: |
       SELECT event_id, machine_id, start_ts, reason_code
-      FROM downtime_events
+      FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e
       WHERE end_ts IS NULL
       ORDER BY start_ts;
 
@@ -119,9 +126,9 @@ termos:
     sql: |
       WITH defeitos_por_placa AS (
           SELECT board_serial, count(*) AS n
-          FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref, detected_ts
-                FROM defects
-                WHERE confirmed) d
+          FROM (SELECT DISTINCT ON (board_serial, machine_id, defect_type, detected_ts) *
+                FROM defects) d
+          WHERE confirmed
           GROUP BY board_serial
       )
       SELECT w.line_id,
@@ -142,8 +149,7 @@ termos:
     sql: |
       SELECT d.machine_id,
              round(100.0 * avg((NOT d.confirmed)::int), 2) AS falso_alarme_pct
-      FROM (SELECT DISTINCT board_serial, machine_id, defect_type, component_ref,
-                            detected_ts, confirmed
+      FROM (SELECT DISTINCT ON (board_serial, machine_id, defect_type, detected_ts) *
             FROM defects) d
       JOIN machines m ON m.machine_id = d.machine_id
       WHERE m.machine_type = 'aoi'
@@ -154,18 +160,19 @@ termos:
   - termo: disponibilidade
     sinonimos: [availability, disponibilidade da linha, disponibilidade da máquina, uptime]
     definicao: >
-      Fração do tempo planejado em que a linha ficou produzindo. Tempo planejado = período -
-      paradas planejadas (setup, preventiva). Disponibilidade = (tempo planejado - paradas não
-      planejadas) / tempo planejado. A linha é em série: parada de qualquer máquina para a linha.
-      Paradas contam pelo start_ts; paradas em aberto e duplicadas ficam de fora. Para uma
-      máquina, agrupe por machine_id em vez de line_id.
+      Fração do tempo planejado em que a linha ficou produzindo. Tempo planejado é por linha:
+      período - paradas planejadas (setup, preventiva) das máquinas da linha. Disponibilidade =
+      (tempo planejado - paradas não planejadas) / tempo planejado. A linha é em série: parada de
+      qualquer máquina para a linha inteira, e as paradas de uma linha não se sobrepõem, então a
+      soma das paradas das máquinas é o tempo parado da linha. Paradas contam pelo start_ts;
+      paradas em aberto e duplicadas ficam de fora. Para uma máquina, agrupe por machine_id.
     sql: |
       WITH periodo AS (
           SELECT timestamp '2026-10-01' AS ini, timestamp '2026-11-01' AS fim
       ),
       paradas AS (
-          SELECT DISTINCT e.machine_id, e.start_ts, e.end_ts, e.planned
-          FROM downtime_events e, periodo
+          SELECT e.*
+          FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e, periodo
           WHERE e.end_ts IS NOT NULL AND e.start_ts >= periodo.ini AND e.start_ts < periodo.fim
       ),
       tempo AS (
@@ -190,8 +197,8 @@ termos:
       paradas da máquina) / número de paradas não planejadas. Só paradas fechadas, sem duplicatas.
     sql: |
       WITH paradas AS (
-          SELECT DISTINCT machine_id, start_ts, end_ts, planned
-          FROM downtime_events
+          SELECT *
+          FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e
           WHERE end_ts IS NOT NULL
             AND start_ts >= '2026-10-01' AND start_ts < '2026-11-01'
       )
@@ -213,10 +220,9 @@ termos:
       SELECT machine_id,
              count(*) AS falhas,
              round(avg(extract(epoch FROM end_ts - start_ts)) / 60, 2) AS mttr_min
-      FROM (SELECT DISTINCT machine_id, start_ts, end_ts
-            FROM downtime_events
-            WHERE NOT planned AND end_ts IS NOT NULL
-              AND start_ts >= '2026-10-01' AND start_ts < '2026-11-01') p
+      FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) p
+      WHERE NOT planned AND end_ts IS NOT NULL
+        AND start_ts >= '2026-10-01' AND start_ts < '2026-11-01'
       GROUP BY machine_id
       ORDER BY mttr_min DESC;
 
@@ -232,8 +238,8 @@ termos:
           SELECT timestamp '2026-10-01' AS ini, timestamp '2026-11-01' AS fim
       ),
       paradas AS (
-          SELECT DISTINCT e.machine_id, e.start_ts, e.end_ts, e.planned
-          FROM downtime_events e, periodo
+          SELECT e.*
+          FROM (SELECT DISTINCT ON (machine_id, start_ts) * FROM downtime_events) e, periodo
           WHERE e.end_ts IS NOT NULL AND e.start_ts >= periodo.ini AND e.start_ts < periodo.fim
       ),
       tempo AS (
