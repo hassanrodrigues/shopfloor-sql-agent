@@ -100,13 +100,22 @@ def read_schema(conn: psycopg.Connection[Any]) -> list[Table]:
     return list(tables.values())
 
 
+# DISTINCT over the first rows only: over a whole big table it hits the 5 s timeout.
+SAMPLE_QUERY = """
+SELECT DISTINCT {col} FROM (SELECT {col} FROM {table} WHERE {col} IS NOT NULL LIMIT 10000) AS s
+LIMIT {n}
+"""
+MAX_EXAMPLE_CHARS = 100  # some BIRD columns hold whole XML documents
+
+
 def sample_values(
     conn: psycopg.Connection[Any], table: str, column: str, limit: int = 5
 ) -> list[str]:
-    query = sql.SQL("SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL LIMIT {n}").format(
+    query = sql.SQL(SAMPLE_QUERY).format(
         col=sql.Identifier(column), table=sql.Identifier(table), n=sql.Literal(limit)
     )
-    return [str(to_json(row[0])) for row in conn.execute(query)]
+    values = [str(to_json(row[0])) for row in conn.execute(query)]
+    return [v if len(v) <= MAX_EXAMPLE_CHARS else v[:MAX_EXAMPLE_CHARS] + "…" for v in values]
 
 
 def run_query(conn: psycopg.Connection[Any], query: str) -> tuple[list[str], list[list[Any]]]:
