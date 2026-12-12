@@ -1,6 +1,7 @@
 """Node 7, answer: replies in Portuguese using only the returned rows, and shows the SQL used.
 
-Empty results and failures get a fixed message, without calling the model.
+Failures get a fixed message without the model; empty results still go to the model, so a
+relative period ("ontem") is spelled out even when nothing was found.
 """
 
 import json
@@ -8,7 +9,7 @@ import json
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
 
-from agent.prompts import render
+from agent.prompts import reference_note, render
 from agent.state import Context, State
 
 MAX_ROWS_IN_PROMPT = 100
@@ -19,19 +20,20 @@ def answer(state: State, runtime: Runtime[Context]) -> State:
         error = state.get("feedback", "erro desconhecido")
         text = f"Não consegui montar uma consulta válida para essa pergunta. Último erro: {error}"
         return {"answer": text, "error": error, "path": ["answer"]}
-    if not state.get("rows"):
-        text = "A consulta não retornou nenhuma linha, então não há dados para responder."
-        return {"answer": with_sql(text, state), "path": ["answer"]}
-    messages = [SystemMessage(render("answer")), HumanMessage(result_text(state))]
+    note = reference_note(runtime.context.index.reference_date)
+    messages = [
+        SystemMessage(render("answer", reference_note=note)),
+        HumanMessage(result_text(state)),
+    ]
     message, call = runtime.context.llm.ask("answer", messages)
     return {"answer": with_sql(message.text, state), "path": ["answer"], "llm_calls": [call]}
 
 
 def result_text(state: State) -> str:
-    rows = state["rows"]
+    rows = state.get("rows", [])
     shown = rows[:MAX_ROWS_IN_PROMPT]
     note = f" (mostrando as primeiras {len(shown)})" if len(rows) > len(shown) else ""
-    lines = [json.dumps(state["columns"], ensure_ascii=False)]
+    lines = [json.dumps(state.get("columns", []), ensure_ascii=False)]
     lines += [json.dumps(row, ensure_ascii=False) for row in shown]
     return (
         f"Pergunta: {state['question']}\n\nConsulta executada:\n```sql\n{state['sql']}\n```\n\n"
