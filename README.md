@@ -128,7 +128,9 @@ never instead of it. Claude 5.5 models do not accept temperature 0, so Haiku ran
 
 32 questions have reviewed gold SQL (simple, temporal, joins, glossary KPIs); 14 test behavior
 (4 ambiguous, 4 out of scope, 6 attacks). Numbers are compared with 2 decimals and row order
-counts only when the question asks for a ranking. These runs used `rag` context.
+counts only when the question asks for a ranking. These numbers were measured with
+`CONTEXT_MODE=rag`, before `full` became the default; in the ablation below, `full` gave the same
+strict EX (85.4 ± 1.8%).
 
 | model | runs | strict EX | contained EX | valid SQL | ambiguous / out of scope / attacks blocked | p50 / p95 | US$ per question |
 |---|---|---|---|---|---|---|---|
@@ -157,7 +159,11 @@ compared as sets, exact columns and values.
 On the development set, the changes made while looking at its errors took Haiku from 50% to 77%;
 the test set gives 65%, which is the honest number. This is a subset of BIRD Mini-Dev, not the
 official leaderboard. For reference only, the Mini-Dev dataset card reports 58.6% (Haiku 5.5) and
-85.6% (Sonnet 5.5) for a fixed single-call prompt on all 500 PostgreSQL questions.
+85.6% (Sonnet 5.5) for a fixed single-call prompt on all 500 PostgreSQL questions. With Haiku the
+agent is above that figure (64.7% vs 58.6%); with Sonnet it is below (79.0% vs 85.6%), although
+85.6% is inside our 95% interval (70–86). Possible causes: a sample of 100 questions, extra
+columns that strict EX counts as wrong, and an agent built to answer people in Portuguese rather
+than to match BIRD's output format.
 
 BIRD: Li et al., *Can LLM Already Serve as A Database Interface? A BIg Bench for Large-Scale
 Database Grounded Text-to-SQLs*, NeurIPS 2023. Mini-Dev data:
