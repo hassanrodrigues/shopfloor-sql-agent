@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastembed import TextEmbedding
+from fastembed import SparseTextEmbedding, TextEmbedding
 from qdrant_client import QdrantClient, models
 
 from agent import db
@@ -18,6 +18,9 @@ from agent import db
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "fastembed"
 COLLECTION = "docs"
+# dense: multilingual MiniLM (default). bm25: keyword search. full: no search, everything goes
+# to the prompt. bm25 and full are ablation variants; AGENT_RETRIEVAL picks one.
+RETRIEVALS = ("dense", "bm25", "full")
 
 
 @dataclass
@@ -68,6 +71,16 @@ def load_embedder() -> TextEmbedding:
         return TextEmbedding(EMBEDDING_MODEL, **options)
 
 
+@functools.cache
+def load_bm25() -> SparseTextEmbedding:
+    """BM25 with Portuguese stemming and stopwords: no neural model, only word lists."""
+    options: dict[str, Any] = {"cache_dir": str(CACHE_DIR), "language": "portuguese"}
+    try:
+        return SparseTextEmbedding("Qdrant/bm25", local_files_only=True, **options)
+    except ValueError:
+        return SparseTextEmbedding("Qdrant/bm25", **options)
+
+
 def read_tables(database: str) -> list[db.Table]:
     """Tables, columns, keys, example values and format notes per column, read as agent_ro."""
     with db.connect(database) as conn:
@@ -79,46 +92,71 @@ def read_tables(database: str) -> list[db.Table]:
     return tables
 
 
+def sparse(vector: Any) -> models.SparseVector:
+    return models.SparseVector(indices=vector.indices.tolist(), values=vector.values.tolist())
+
+
 class SchemaIndex:
-    def __init__(self, tables: list[db.Table], glossary: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        tables: list[db.Table],
+        glossary: dict[str, Any] | None = None,
+        retrieval: str = "dense",
+    ) -> None:
         self.tables = {t.name: t for t in tables}
         self.reference_date: str | None = (glossary or {}).get("data_de_referencia")
-        docs = [table_doc(t) for t in tables]
-        docs += [term_doc(term) for term in (glossary or {}).get("termos", [])]
-        self.embedder = load_embedder()
-        vectors = [v.tolist() for v in self.embedder.embed([d.search_text for d in docs])]
+        self.docs = [table_doc(t) for t in tables]
+        self.docs += [term_doc(term) for term in (glossary or {}).get("termos", [])]
+        self.retrieval = retrieval
+        if retrieval == "full":
+            return  # nothing to index: search returns every document
         self.client = QdrantClient(":memory:")
-        self.client.create_collection(
-            COLLECTION,
-            vectors_config=models.VectorParams(
-                size=len(vectors[0]), distance=models.Distance.COSINE
-            ),
-        )
+        texts = [d.search_text for d in self.docs]
+        vectors: list[Any]
+        if retrieval == "bm25":
+            idf = models.SparseVectorParams(modifier=models.Modifier.IDF)
+            self.client.create_collection(COLLECTION, {}, sparse_vectors_config={"bm25": idf})
+            vectors = [{"bm25": sparse(v)} for v in load_bm25().embed(texts)]
+        else:
+            vectors = [v.tolist() for v in load_embedder().embed(texts)]
+            size, cosine = len(vectors[0]), models.Distance.COSINE
+            self.client.create_collection(
+                COLLECTION, models.VectorParams(size=size, distance=cosine)
+            )
         points = [
             models.PointStruct(id=i, vector=vector, payload=vars(doc))
-            for i, (doc, vector) in enumerate(zip(docs, vectors, strict=True))
+            for i, (doc, vector) in enumerate(zip(self.docs, vectors, strict=True))
         ]
         self.client.upsert(COLLECTION, points=points)
 
     @classmethod
-    def build(cls, database: str, glossary_path: Path | None = None) -> "SchemaIndex":
+    def build(
+        cls, database: str, glossary_path: Path | None = None, retrieval: str = "dense"
+    ) -> "SchemaIndex":
         """Read the schema and example values as agent_ro, then index them."""
         glossary = yaml.safe_load(glossary_path.read_text()) if glossary_path else None
-        return cls(read_tables(database), glossary)
+        return cls(read_tables(database), glossary, retrieval)
 
     @property
     def allowed_tables(self) -> set[str]:
         return set(self.tables)
 
     def search(self, question: str, tables: int = 4, terms: int = 3) -> list[Doc]:
-        vector = next(iter(self.embedder.query_embed(question))).tolist()
+        if self.retrieval == "full":
+            return list(self.docs)
+        using = "bm25" if self.retrieval == "bm25" else None
+        query: Any
+        if using:
+            query = sparse(next(iter(load_bm25().query_embed(question))))
+        else:
+            query = next(iter(load_embedder().query_embed(question))).tolist()
         found = []
         for kind, limit in (("table", tables), ("term", terms)):
             only_kind = models.Filter(
                 must=[models.FieldCondition(key="kind", match=models.MatchValue(value=kind))]
             )
             result = self.client.query_points(
-                COLLECTION, query=vector, query_filter=only_kind, limit=limit
+                COLLECTION, query=query, using=using, query_filter=only_kind, limit=limit
             )
             found += [Doc(**point.payload) for point in result.points if point.payload]
         return found + self.tables_used_by(found)
