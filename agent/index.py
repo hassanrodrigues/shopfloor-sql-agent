@@ -3,6 +3,7 @@
 Built without any LLM, once at startup, in an in-memory Qdrant with fastembed (ONNX, no torch).
 """
 
+import functools
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,7 @@ def term_doc(term: dict[str, Any]) -> Doc:
     return Doc("term", term["termo"], text, f"{term['termo']} {synonyms} {term['definicao']}")
 
 
+@functools.cache  # one model per process, shared by every index (the BIRD eval builds 11)
 def load_embedder() -> TextEmbedding:
     """From the local cache when it is there (no network at startup), otherwise download once.
 
@@ -63,6 +65,16 @@ def load_embedder() -> TextEmbedding:
         return TextEmbedding(EMBEDDING_MODEL, local_files_only=True, **options)
     except ValueError:
         return TextEmbedding(EMBEDDING_MODEL, **options)
+
+
+def read_tables(database: str) -> list[db.Table]:
+    """Tables, columns, keys and a few example values per column, read as agent_ro."""
+    with db.connect(database) as conn:
+        tables = db.read_schema(conn)
+        for table in tables:
+            for column in table.columns:
+                column.examples = db.sample_values(conn, table.name, column.name)
+    return tables
 
 
 class SchemaIndex:
@@ -89,13 +101,8 @@ class SchemaIndex:
     @classmethod
     def build(cls, database: str, glossary_path: Path | None = None) -> "SchemaIndex":
         """Read the schema and example values as agent_ro, then index them."""
-        with db.connect(database) as conn:
-            tables = db.read_schema(conn)
-            for table in tables:
-                for column in table.columns:
-                    column.examples = db.sample_values(conn, table.name, column.name)
         glossary = yaml.safe_load(glossary_path.read_text()) if glossary_path else None
-        return cls(tables, glossary)
+        return cls(read_tables(database), glossary)
 
     @property
     def allowed_tables(self) -> set[str]:

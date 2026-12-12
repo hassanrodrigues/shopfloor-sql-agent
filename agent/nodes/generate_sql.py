@@ -9,7 +9,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, To
 from langgraph.runtime import Runtime
 
 from agent.llm import LLMCall
-from agent.prompts import reference_note, render
+from agent.prompts import question_text, reference_note, render
 from agent.state import Context, State
 from agent.tools import TOOLS, run_tool
 
@@ -39,7 +39,7 @@ def generate_sql(state: State, runtime: Runtime[Context]) -> State:
 
 
 def request_text(state: State) -> str:
-    text = f"Pergunta: {state['question']}"
+    text = question_text(state)
     if state.get("feedback"):
         text += (
             f"\n\nSua consulta anterior foi recusada.\nMotivo: {state['feedback']}\n"

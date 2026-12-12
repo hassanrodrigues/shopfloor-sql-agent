@@ -6,7 +6,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
-from agent.prompts import reference_note, render
+from agent.prompts import question_text, reference_note, render
 from agent.state import Context, State
 
 MAX_REJECTIONS = 2  # after the third rejection the last SQL goes ahead, marked as not approved
@@ -24,7 +24,7 @@ def review_sql(state: State, runtime: Runtime[Context]) -> State:
         context=state.get("context", ""),
         reference_note=reference_note(context.index.reference_date),
     )
-    question = f"Pergunta: {state['question']}\n\nConsulta:\n```sql\n{state.get('sql', '')}\n```"
+    question = f"{question_text(state)}\n\nConsulta:\n```sql\n{state.get('sql', '')}\n```"
     review, call = context.llm.ask_structured(
         "review_sql", [SystemMessage(system), HumanMessage(question)], Review
     )

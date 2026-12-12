@@ -30,24 +30,32 @@ def glossary_path(value: str | None) -> Path | None:
 
 class Agent:
     def __init__(
-        self, model: str | None = None, database: str | None = None, glossary: str | None = None
+        self,
+        model: str | None = None,
+        database: str | None = None,
+        glossary: str | None = None,
+        index: SchemaIndex | None = None,
     ) -> None:
+        """Pass index to use only some tables (the BIRD eval keeps one index per BIRD database)."""
         load_dotenv(ROOT / ".env")
         self.database: str = database or os.getenv("AGENT_DATABASE") or "factory"
         self.llm = LLM.from_config(model)
-        self.index = SchemaIndex.build(
+        self.index = index or SchemaIndex.build(
             self.database, glossary_path(glossary or os.getenv("AGENT_GLOSSARY"))
         )
         self.graph = build_graph()
         # ponytail: one question at a time keeps memory flat on a small VPS; drop it to go parallel
         self.lock = threading.Lock()
 
-    def ask(self, question: str, runs_dir: Path | None = RUNS_DIR) -> RunRecord:
+    def ask(
+        self, question: str, hint: str | None = None, runs_dir: Path | None = RUNS_DIR
+    ) -> RunRecord:
         """Answer one question and save its record (pass runs_dir=None to skip saving)."""
         context = Context(llm=self.llm, index=self.index, database=self.database)
         with self.lock:
+            inputs: State = {"question": question, "hint": hint or ""}
             start = time.perf_counter()
-            state: State = self.graph.invoke({"question": question}, context=context)  # type: ignore[assignment]
+            state: State = self.graph.invoke(inputs, context=context)  # type: ignore[assignment]
             elapsed = time.perf_counter() - start
         record = build_record(question, state, self.llm, self.database, elapsed)
         if runs_dir:

@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
-from agent.prompts import render
+from agent.prompts import question_text, render
 from agent.state import Context, State
 
 
@@ -22,7 +22,7 @@ def router(state: State, runtime: Runtime[Context]) -> State:
     context = runtime.context
     messages = [
         SystemMessage(render("router", tables=context.index.summary())),
-        HumanMessage(state["question"]),
+        HumanMessage(question_text(state)),
     ]
     decision, call = context.llm.ask_structured("router", messages, RouterDecision)
     update: State = {"route": decision.route, "path": ["router"], "llm_calls": [call]}

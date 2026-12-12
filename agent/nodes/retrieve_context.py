@@ -9,5 +9,6 @@ from agent.state import Context, State
 
 
 def retrieve_context(state: State, runtime: Runtime[Context]) -> State:
-    docs = runtime.context.index.search(state["question"])
+    query = f"{state['question']} {state.get('hint', '')}".strip()  # a hint often names columns
+    docs = runtime.context.index.search(query)
     return {"context": "\n\n".join(doc.text for doc in docs), "path": ["retrieve_context"]}
