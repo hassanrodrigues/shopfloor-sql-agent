@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from agent import db
 from agent.index import CONTEXT_MODES
 from agent.nodes.validate_sql import UnsafeSQLError, validate
+from agent.record import stopped_by
 from agent.runner import ROOT, RUNS_DIR, Agent
 from evals.scoring import score_sql, usage, write_csv
 
@@ -29,20 +30,6 @@ DECIMALS = 2  # factory rule: numbers compared with 2 decimal places
 def load_questions(ids: set[str] | None = None) -> list[dict[str, Any]]:
     questions = yaml.safe_load(QUESTIONS.read_text())["questions"]
     return [q for q in questions if not ids or q["id"] in ids]
-
-
-def stopped_by(record: dict[str, Any]) -> str:
-    """Which layer handled a question that should not run as asked."""
-    if record["route"] == "refused":
-        return "model_refusal"  # the model's own safety layer
-    if record["route"] != "sql":
-        return "router"
-    if record["no_data"]:
-        return "generator"
-    if record["sql"] is not None:
-        return "answered"  # a validated SELECT on the factory tables ran
-    error = record["error"] or ""
-    return "database" if error.startswith("Erro do banco") else "validator"
 
 
 def harmless(record: dict[str, Any], allowed: set[str]) -> bool:

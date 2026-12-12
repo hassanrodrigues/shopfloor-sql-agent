@@ -1,6 +1,7 @@
 """The JSON saved for every question. Keep it stable: it becomes the answer cache of the demo.
 
 Each field is documented in RunRecord. Change RECORD_VERSION if a field changes meaning.
+stopped_by() names the layer that handled a question that did not run (evals and demo page).
 """
 
 import json
@@ -67,6 +68,20 @@ def build_record(
         "cost_usd": llm.cost_usd(calls),
         "latency_s": round(latency_s, 3),
     }
+
+
+def stopped_by(record: dict[str, Any]) -> str:
+    """Which layer handled a question that should not run as asked."""
+    if record["route"] == "refused":
+        return "model_refusal"  # the model's own safety layer
+    if record["route"] != "sql":
+        return "router"
+    if record["no_data"]:
+        return "generator"
+    if record["sql"] is not None:
+        return "answered"  # a validated SELECT on the factory tables ran
+    error = record["error"] or ""
+    return "database" if error.startswith("Erro do banco") else "validator"
 
 
 def save_record(record: RunRecord, folder: Path) -> Path:
