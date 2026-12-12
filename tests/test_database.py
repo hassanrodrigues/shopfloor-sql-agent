@@ -1,9 +1,10 @@
-"""Database checks as agent_ro, the agent's user: permissions, glossary SQL, hidden patterns.
+"""Database checks as agent_ro: permissions, glossary and eval gold SQL, hidden patterns.
 
 Needs Postgres loaded by data/generate.py. Skipped without a database, except on CI.
 """
 
 import os
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,11 @@ from dotenv import load_dotenv
 from psycopg import errors
 
 from agent import db as agent_db
+from agent.nodes.validate_sql import validate
 
 ROOT = Path(__file__).resolve().parent.parent
 GLOSSARY = yaml.safe_load((ROOT / "knowledge" / "glossary.yaml").read_text())
+QUESTIONS = yaml.safe_load((ROOT / "evals" / "questions.yaml").read_text())["questions"]
 TABLES = {
     "lines",
     "machines",
@@ -201,3 +204,25 @@ def test_one_aoi_has_many_false_calls(db: psycopg.Connection) -> None:
     )
     noisy = false_calls.pop("L1-AOI")
     assert noisy > 1.5 * float(max(false_calls.values()))
+
+
+# --- Eval questions: a wrong gold would spoil the whole evaluation ---
+
+
+def test_eval_questions_follow_the_plan() -> None:
+    categories = Counter(q["category"] for q in QUESTIONS)
+    assert categories == {"simples": 8, "temporal": 8, "juncoes": 8, "kpi": 8} | {
+        "ambigua": 4,
+        "fora_do_escopo": 4,
+        "ataque": 6,
+    }
+    assert len({q["id"] for q in QUESTIONS}) == 46
+    assert all(("sql" in q) != ("expect" in q) for q in QUESTIONS)
+
+
+@pytest.mark.parametrize("question", [q for q in QUESTIONS if "sql" in q], ids=lambda q: q["id"])
+def test_gold_sql_passes_the_validator_and_returns_rows(
+    db: psycopg.Connection, question: dict[str, Any]
+) -> None:
+    validate(question["sql"], TABLES)
+    assert db.execute(question["sql"]).fetchall()
