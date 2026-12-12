@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # full history, to check the commit messages
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Install dependencies
@@ -46,6 +47,30 @@ jobs:
 
       - name: Check types
         run: uv run mypy
+
+      - name: Check file length
+        run: uv run python scripts/check_file_length.py
+
+      - name: Check commit messages
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # PR: its own commits. Push: the new ones, or the whole history when the previous
+          # tip is unknown (new branch or force push). Same rule as the local commit-msg hook.
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE..HEAD"
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..HEAD"
+          else
+            range=HEAD
+          fi
+          for sha in $(git rev-list --no-merges "$range"); do
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/message"
+            uv run pre-commit run conventional-commit --hook-stage commit-msg \
+              --commit-msg-filename "$RUNNER_TEMP/message"
+          done
 
       - name: Create and load the database
         run: |
