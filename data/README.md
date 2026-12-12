@@ -9,7 +9,8 @@ uv run python data/generate.py   # runs db/init.sql (drops and recreates tables)
 ```
 
 The same seed always produces the same rows (`tests/test_generate.py`). `factory.py` holds the
-machines, products and rates; `generate.py` holds the simulation.
+machines, products and rates, `simulation.py` simulates each line and `generate.py` builds
+the dataset and loads it.
 
 ## What it simulates
 

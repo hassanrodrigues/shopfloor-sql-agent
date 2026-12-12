@@ -1,6 +1,6 @@
 """What the synthetic factory looks like: table rows, machines, products and tuning numbers.
 
-No logic here. The simulation that uses these values is in generate.py.
+No logic here: simulation.py and generate.py use these values.
 """
 
 from dataclasses import dataclass, field
