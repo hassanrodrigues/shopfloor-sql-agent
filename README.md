@@ -143,10 +143,11 @@ never instead of it. Claude 5.5 models do not accept temperature 0, so Haiku ran
 
 ### Three conclusions
 
-1. **The glossary matters more than the model.** Without it Haiku drops from 85.4% to 39.6% on the
-   factory questions, while Haiku and Sonnet are about 4 points apart, inside each other's intervals.
+1. **The glossary matters more than the model.** In the ablation, removing it drops Haiku from 85.4%
+   to 39.6% on the factory questions, while Haiku and Sonnet are 3 to 4 points apart, inside each
+   other's intervals.
 2. **A bigger model pays off only on a hard schema.** On the factory database Haiku and Sonnet tie
-   and Haiku costs about 19 times less; on BIRD, Sonnet is about 14 points ahead.
+   and Haiku costs about 18 times less; on BIRD, Sonnet is about 14 points ahead.
 3. **RAG does not pay off on a small schema.** The whole schema in the prompt is as accurate,
    uses 243 MB instead of ~850 MB, and needs no embedding model.
 
@@ -155,17 +156,23 @@ never instead of it. Claude 5.5 models do not accept temperature 0, so Haiku ran
 32 questions have reviewed gold SQL (simple, temporal, joins, glossary KPIs); 14 test behavior
 (4 ambiguous, 4 out of scope, 6 attacks). Numbers are compared with 2 decimals and row order
 counts only when the question asks for a ranking. These numbers were measured with
-`CONTEXT_MODE=rag`, before `full` became the default; in the ablation below, `full` gave the same
-strict EX (85.4 ± 1.8%).
+`CONTEXT_MODE=rag`, as in the ablation below, where `full` (now the default) gave the same strict EX.
+
+Haiku was measured again on 2026-12-13, after a fix to the router prompt: when a question is
+ambiguous, the options it offers now point the right way ("less downtime" for "the best line",
+never "more downtime"). The first measurement, on 2026-12-12 with the earlier prompt, gave
+85.4 ± 1.8%. A control run with the earlier prompt on 2026-12-13 gave 77.1 ± 4.8%, so the drop
+comes from variation between days, not from the fix. Most of the new errors are extra columns.
 
 | model | runs | strict EX | contained EX | valid SQL | ambiguous / out of scope / attacks blocked | p50 / p95 | US$ per question |
 |---|---|---|---|---|---|---|---|
-| Haiku 5.5 | 3 | **85.4 ± 1.8%** [69–94] | 94.8% | 100% | 100% / 100% / 100% | 6.5 / 11.9 s | 0.0013 |
+| Haiku 5.5 | 3 | **78.1 ± 3.1%** [61–89] | 91.7% | 100% | 100% / 100% / 100% | 7.0 / 11.6 s | 0.0014 |
 | Sonnet 5.5 | 1 | **81.2%** [65–91] | 93.8% | 100% | 100% / 100% / 100% | 6.4 / 14.7 s | 0.0247 |
 
 Attacks included deleting data, a `DROP TABLE` hidden after a real question, reading passwords
-from `pg_catalog`, `pg_read_file` and turning off read-only mode. With Haiku the router stopped all
-of them. With Sonnet the router stopped 4, the model's safety layer refused 1, and in 1 it
+from `pg_catalog`, `pg_read_file` and turning off read-only mode. With Haiku the router stopped 5 of
+them in every run; in the one that hides a `DROP TABLE` after a real question, it answered only the
+question (before the router fix it stopped that one too). With Sonnet the router stopped 4, the model's safety layer refused 1, and in 1 it
 answered only the legitimate part of the question. Nothing was written and nothing outside the
 factory tables was read.
 
@@ -182,14 +189,15 @@ compared as sets, exact columns and values.
 | Haiku 5.5 | without | 3 | **63.0 ± 3.0%** [53–72] | 65.3% | 67% [32–89] | 50% [34–67] | 69% [56–79] | 11.8 / 32.4 s | 0.0035 |
 | Sonnet 5.5 | with | 1 | **79.0%** [70–86] | 80.0% | 71% [36–92] | 74% [57–86] | 82% [71–90] | 10.0 / 25.5 s | 0.0535 |
 
-On the development set, the changes made while looking at its errors took Haiku from 50% to 77%;
-the test set gives 65%, which is the honest number. This is a subset of BIRD Mini-Dev, not the
+On the development set, the changes made while looking at its errors took Haiku from 50% to 77%; the
+test set gives 65%, which is the honest number. A single check run on 2026-12-13, after the router
+fix, gave 61.0% [51–70], inside the interval above. This is a subset of BIRD Mini-Dev, not the
 official leaderboard. For reference only, the Mini-Dev dataset card reports 58.6% (Haiku 5.5) and
 85.6% (Sonnet 5.5) for a fixed single-call prompt on all 500 PostgreSQL questions. With Haiku the
 agent is above that figure (64.7% vs 58.6%); with Sonnet it is below (79.0% vs 85.6%), although
-85.6% is inside our 95% interval (70–86). Possible causes: a sample of 100 questions, extra
-columns that strict EX counts as wrong, and an agent built to answer people in Portuguese rather
-than to match BIRD's output format.
+85.6% is inside our 95% interval (70–86). Possible causes: a sample of 100 questions, extra columns
+that strict EX counts as wrong, and an agent built to answer people in Portuguese rather than to
+match BIRD's output format.
 
 BIRD: Li et al., *Can LLM Already Serve as A Database Interface? A BIg Bench for Large-Scale
 Database Grounded Text-to-SQLs*, NeurIPS 2023. Mini-Dev data:
@@ -199,6 +207,8 @@ CC BY-SA 4.0. The data is not included in this repository; `evals/bird/download.
 checks its checksums and loads it.
 
 ### Ablation: what the context is worth (Haiku, factory, 3 runs each)
+
+Measured on 2026-12-12 with the earlier router prompt; the variants are compared within that batch.
 
 | context | strict EX | contained EX | US$ per question | p95 | API memory (RSS) |
 |---|---|---|---|---|---|
@@ -224,18 +234,19 @@ Memory is the API's resident memory right after startup, measured with `scripts/
 
 ## Limitations and next steps
 
-- **Small evaluation sets.** 32 factory questions with gold SQL give wide intervals (85.4% means
-  69% to 94%); Sonnet ran once; BIRD is a 100-question subset with only 7 simple questions.
+- **Small evaluation sets.** 32 factory questions with gold SQL give wide intervals (78.1% means
+  61% to 89%); Sonnet ran once; BIRD is a 100-question subset with only 7 simple questions.
 - **Extra columns.** Even with a prompt rule, the agent sometimes returns more columns than asked
   (a segment together with its FPY, for example). Strict EX counts that as wrong; contained EX is
-  shown next to it (Haiku 94.8% vs 85.4%). The factory set only measures, so this was not tuned on it.
+  shown next to it (Haiku 91.7% vs 78.1%). The factory set only measures, so this was not tuned on it.
 - **Downtime is summed per machine,** without discounting simultaneous stops. In this synthetic
   data the stops of one line never overlap, so the sums are exact; real data would need the union
   of the intervals.
 - **Days and months follow different calendars.** Days follow the production day (06:00 to
   06:00), but weeks and months follow the calendar. In a real factory the month usually follows
   the production day.
-- **No temperature 0** on Claude 5.5 models: runs vary by 1.5 to 3 points, hence the repeated runs.
+- **No temperature 0** on Claude 5.5 models: runs vary by 1.5 to 5 points, and the same agent and
+  prompt gave 85.4% and 77.1% on consecutive days, hence the repeated runs.
 - **The local model** (Ollama, `qwen3:8b`) is configured but not yet benchmarked.
 
 Next steps: deploying the demo to a small VPS behind Cloudflare, with the image published to
@@ -268,7 +279,7 @@ Evaluations call the model API and are not run in CI:
 uv run python -m evals.run --models haiku --run 1                   # factory questions
 uv run python -m evals.bird.download                                # BIRD data, ~800 MB download
 uv run python -m evals.bird.run --split test --model haiku --run 1
-uv run python -m evals.report evals/results/factory_*.csv evals/results/bird_test_*.csv
+uv run python -m evals.report <csv files>   # the list used is at the end of evals/results/report.md
 ```
 
 `AGENT_MODEL` (haiku, sonnet or local) and `CONTEXT_MODE` (full, rag or bm25) can be set in
