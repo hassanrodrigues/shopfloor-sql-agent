@@ -1,0 +1,71 @@
+# The demo on Coolify (docs/deploy.md). The image comes from GHCR, built by CI: nothing is built here.
+# Coolify injects the variables and its proxy routes the domain to app:8000; no port is published.
+# db/bootstrap.sh comes from the repository: create the resource from the repo, with
+# "Preserve Repository During Deployment" on.
+services:
+  db:
+    image: postgres:16.16
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      FACTORY_ADMIN_PASSWORD: ${FACTORY_ADMIN_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/bootstrap.sh:/docker-entrypoint-initdb.d/bootstrap.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -d factory"]
+      interval: 5s
+      retries: 20
+
+  # Runs once and exits: loads the synthetic data on the first start, then skips. The only service
+  # with the factory_admin password.
+  seed:
+    image: ghcr.io/hassanrodrigues/shopfloor-sql-agent:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: "no"
+    command: ["python", "data/generate.py", "--if-empty"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      FACTORY_ADMIN_PASSWORD: ${FACTORY_ADMIN_PASSWORD:?}
+      AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?}
+      DEMO_APP_PASSWORD: ${DEMO_APP_PASSWORD:?}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    image: ghcr.io/hassanrodrigues/shopfloor-sql-agent:${IMAGE_TAG:-latest} # IMAGE_TAG=<sha> rolls back
+    pull_policy: always
+    restart: unless-stopped
+    mem_limit: 512m
+    expose:
+      - "8000" # uvicorn on 0.0.0.0:8000 inside the container (Dockerfile); reached only by the proxy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?}
+      DEMO_APP_PASSWORD: ${DEMO_APP_PASSWORD:?}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?}
+      API_KEY: ${API_KEY:?} # POST /ask is reachable too: it must require the key
+      DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:?}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-CF-Connecting-IP} # safe only with Cloudflare-only traffic
+      CONTEXT_MODE: ${CONTEXT_MODE:-full} # the image has only full (no rag dependency group)
+      AGENT_MODEL: haiku
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
