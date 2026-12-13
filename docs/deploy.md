@@ -5,9 +5,10 @@ CI does the build and the redeploy. The steps below are the ones done by hand, i
 **What CI does.** On every push to `main`, after the tests pass, the `publish` job in
 [.github/workflows/ci.yml](../.github/workflows/ci.yml) builds the image (linux/amd64), pushes
 `ghcr.io/hassanrodrigues/shopfloor-sql-agent` with the tags `latest` and the commit SHA, and calls
-the Coolify deploy webhook. The webhook step is skipped while the `COOLIFY_WEBHOOK` secret does not
-exist. Coolify then runs [docker-compose.prod.yml](../docker-compose.prod.yml): `db`, `seed` (loads
-the synthetic data on the first start, then exits) and `app`.
+the Coolify deploy webhook with a POST and the `COOLIFY_TOKEN` as a Bearer token. The webhook step
+is skipped while the `COOLIFY_WEBHOOK` secret does not exist. Coolify then runs
+[docker-compose.prod.yml](../docker-compose.prod.yml): `db`, `seed` (loads the synthetic data on the
+first start, then exits) and `app`.
 
 ## 1. Publish the first image
 
@@ -52,6 +53,9 @@ Pick one:
 5. Deploy. Expected: `db` healthy, `seed` exited with code 0 (on the first start it prints the row
    counts, after that "Dados já carregados"), and `app` healthy. The stopped `seed` is normal.
 6. Webhooks → copy the Deploy Webhook URL (`https://<coolify>/api/v1/deploy?uuid=...&force=false`).
+   Since Coolify v4.7 it only accepts POST; a GET gets 405 ("This endpoint has changed to a POST
+   request"). To try it by hand, with the token typed at a hidden prompt:
+   `read -rs COOLIFY_TOKEN && curl -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "<webhook URL>"`.
 
 ## 4. Add the webhook to GitHub
 

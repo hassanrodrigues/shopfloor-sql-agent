@@ -127,11 +127,12 @@ jobs:
           cache-to: type=gha,mode=max
 
       # Skipped until the COOLIFY_WEBHOOK secret exists (it is created with the Coolify resource).
+      # POST: since Coolify v4.7 the deploy endpoint answers GET with 405.
       - name: Deploy on Coolify
         if: env.HAS_WEBHOOK == 'true'
         env:
           COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
         run: |
-          curl --fail-with-body --silent --show-error --max-time 60 \
+          curl --request POST --fail-with-body --silent --show-error --max-time 60 \
             --header "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
