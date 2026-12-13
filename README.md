@@ -67,9 +67,13 @@ time and the cost, and for a question that did not run, the layer that stopped i
   without `API_KEY`.
 - **Client IP.** The limits use the connection's IP, unless `CLIENT_IP_HEADER` names a header set
   by a proxy (`CF-Connecting-IP` behind Cloudflare). Any client can send that header, so it is
-  only safe if the server accepts traffic from that proxy alone; that belongs to the deploy.
+  only safe if the server accepts traffic from that proxy alone (see the limitations).
 - **Memory.** The image leaves out the optional `rag` dependency group (fastembed, qdrant-client).
   It is 364 MB, and the app container uses about 140 MB of memory.
+- **Deploy.** On every push to `main` that passes the tests, CI publishes the image to GHCR and
+  redeploys it on Coolify, behind Cloudflare, with
+  [docker-compose.prod.yml](docker-compose.prod.yml). The manual steps are in
+  [docs/deploy.md](docs/deploy.md).
 
 ## Architecture
 
@@ -248,11 +252,16 @@ Memory is the API's resident memory right after startup, measured with `scripts/
 - **No temperature 0** on Claude 5.5 models: runs vary by 1.5 to 5 points, and the same agent and
   prompt gave 85.4% and 77.1% on consecutive days, hence the repeated runs.
 - **The local model** (Ollama, `qwen3:8b`) is configured but not yet benchmarked.
+- **The per-IP limit can be bypassed for now.** Behind Cloudflare the demo reads the visitor's IP
+  from `CF-Connecting-IP`. Other DNS records still expose the server's IP, so anyone can call the
+  server directly with a forged header and skip the per-IP limit. The daily token cap and the
+  spending limit of the demo's Anthropic workspace still bound the cost.
 
-Next steps: deploying the demo to a small VPS behind Cloudflare, with the image published to
-GHCR and the server accepting traffic only from Cloudflare (an image with `rag` would download the
-embedding model at build time, since Hugging Face rate-limits model listings), tracing with
-Langfuse, and evaluations in CI to block regressions.
+Next steps: the Cloudflare proxy on every domain of the server, and then
+[scripts/cloudflare_only_firewall.sh](scripts/cloudflare_only_firewall.sh), so the server accepts
+ports 80/443 only from Cloudflare; tracing with Langfuse; and evaluations in CI to block
+regressions. An image with `rag` would download the embedding model at build time, since Hugging
+Face rate-limits model listings.
 
 ## How to run
 
