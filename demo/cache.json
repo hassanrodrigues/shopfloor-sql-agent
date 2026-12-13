@@ -408,7 +408,7 @@
     "label": "Qual a melhor linha?",
     "record": {
       "version": 1,
-      "created_at": "2026-12-12T23:41:34+00:00",
+      "created_at": "2026-12-13T00:14:04+00:00",
       "question": "Qual a melhor linha?",
       "database": "factory",
       "model": "haiku",
@@ -422,21 +422,21 @@
       "sql_retries": 0,
       "columns": [],
       "rows": [],
-      "answer": "Qual critério você quer usar para medir a melhor linha? Por exemplo: menor taxa de defeitos, maior tempo de parada ou maior quantidade produzida.",
+      "answer": "Qual critério você quer usar para definir a melhor linha? Por exemplo: (1) a que produziu mais placas, (2) a que teve menos defeitos confirmados ou (3) a que teve menos tempo parado.",
       "error": null,
       "no_data": null,
       "llm_calls": [
         {
           "node": "router",
-          "input_tokens": 1282,
-          "output_tokens": 74,
-          "latency_s": 1.915
+          "input_tokens": 1383,
+          "output_tokens": 90,
+          "latency_s": 2.773
         }
       ],
-      "input_tokens": 1282,
-      "output_tokens": 74,
-      "cost_usd": 0.000165,
-      "latency_s": 1.921
+      "input_tokens": 1383,
+      "output_tokens": 90,
+      "cost_usd": 0.000183,
+      "latency_s": 2.787
     }
   },
   {
